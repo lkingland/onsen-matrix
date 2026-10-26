@@ -36,3 +36,4 @@ size = 0.052        # the thumbnail's height, as a fraction of the screen's; the
 margin = 0.05       # the gap below it, as a fraction of the screen's height
 hold = 10.0         # seconds it stays after a track change before fading out
 fade = 0.6          # seconds a fade in or out takes
+scan = 8            # times real time an arrow held down scans through the track

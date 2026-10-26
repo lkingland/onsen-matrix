@@ -163,13 +163,35 @@ impl Watcher {
     /// Takes the shown player back to the start of its track, when it can
     /// seek ([`Status::can_seek`]).
     pub fn restart(&self) -> Result<(), Error> {
+        self.seek_to(Duration::ZERO)
+    }
+
+    /// Moves the shown player to `position` in its track, when it can seek
+    /// ([`Status::can_seek`]). Past the end is clamped to the end, since a
+    /// player may refuse such a position rather than clamp it.
+    ///
+    /// Done with `SetPosition` and the track's id, which players apply
+    /// exactly; a browser treats a relative `Seek` as its own fixed step
+    /// whatever offset is asked for. A player that gave no id gets the
+    /// relative `Seek` from where it says it is.
+    pub fn seek_to(&self, position: Duration) -> Result<(), Error> {
         let status = self.status().ok_or(Error::NoPlayer)?;
         if !status.can_seek {
             return Err(Error::Unsupported("seek"));
         }
-        // MPRIS seeks are relative; one past the start lands on it.
-        let back = -i64::try_from(status.position().as_micros()).unwrap_or(i64::MAX);
-        bus::call(&self.conn, &status.bus_name, "Seek", &(back,))?;
+        let track = status.track.as_ref();
+        let target = match track.and_then(|t| t.length) {
+            Some(length) => position.min(length),
+            None => position,
+        };
+        let micros = |d: Duration| i64::try_from(d.as_micros()).unwrap_or(i64::MAX);
+        match track.map(|t| t.id.as_str()).filter(|id| !id.is_empty()) {
+            Some(id) => {
+                let path = zbus::zvariant::ObjectPath::try_from(id.to_owned()).map_err(zbus::Error::from)?;
+                bus::call(&self.conn, &status.bus_name, "SetPosition", &(path, micros(target)))?;
+            }
+            None => bus::call(&self.conn, &status.bus_name, "Seek", &(micros(target) - micros(status.position()),))?,
+        }
         Ok(())
     }
 

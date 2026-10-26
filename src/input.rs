@@ -5,11 +5,16 @@
 //! The rule of a screensaver is that any input ends it, and that stays the
 //! rule. The exceptions are the keys the now-playing panel takes, and they
 //! depend on whether the panel is there: Space brings it in when it is
-//! not, and plays or pauses when it is; Right and Left skip when it is;
-//! Shift+Space sends it out. The panel says
-//! which through `Focus`, and the whole key table is `action` below, so
-//! the modality is in one place and can be read as a table. Modifier keys
-//! on their own do nothing, so a chord can be pressed.
+//! not, and plays or pauses when it is; Right and Left skip when it is,
+//! and held, scan through the track instead; Shift+Space sends it out.
+//! The panel says which through `Focus`, and the whole key table is
+//! `action` below, so the modality is in one place and can be read as a
+//! table. Modifier keys on their own do nothing, so a chord can be
+//! pressed.
+//!
+//! Tap or hold is told by time, as on any remote: an arrow's tap acts on
+//! release, unless it has been down for `HOLD`, when a scan starts and
+//! the release ends that instead.
 //!
 //! Keys are matched by what they mean (the logical key, after the
 //! keyboard layout), not by where they are: Space is Space on any layout,
@@ -23,6 +28,8 @@ use bevy::prelude::*;
 
 /// How far the pointer may drift before it counts as movement, in pixels.
 const POINTER_SLACK: f32 = 12.0;
+/// Seconds an arrow is down before it is a hold, not a tap.
+const HOLD: f32 = 0.35;
 
 pub struct InputPlugin;
 
@@ -48,6 +55,17 @@ pub enum Action {
     /// Back to the start of the track, or to the previous track when
     /// already at the start.
     Previous,
+    /// Start scanning through the track, until `ScanEnd`.
+    Scan(Direction),
+    /// The arrow held for a scan has come up.
+    ScanEnd,
+}
+
+/// Which way a scan runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Back,
+    Forward,
 }
 
 /// Which part of the picture has the keys. The now-playing panel sets
@@ -73,27 +91,65 @@ fn action(key: &Key, shift: bool, media: bool) -> Option<Action> {
     }
 }
 
-/// The key events in their order, each press to its action. Whether Shift
-/// is down is kept from the same stream, so a chord reads right however
-/// the events fall across frames.
-fn keys(mut events: MessageReader<KeyboardInput>, focus: Res<Focus>, mut shift: Local<bool>, mut actions: MessageWriter<Action>) {
+/// An arrow that is down: the tap it will be if it comes up soon, and
+/// whether holding it has become a scan.
+struct Held {
+    key: Key,
+    tap: Action,
+    since: f32,
+    scanning: bool,
+}
+
+/// The key events in their order, each to its action, then the frame's
+/// look at any arrow still down. Whether Shift is down is kept from the
+/// same stream, so a chord reads right however the events fall across
+/// frames.
+fn keys(mut events: MessageReader<KeyboardInput>, focus: Res<Focus>, time: Res<Time>, mut shift: Local<bool>, mut held: Local<Option<Held>>, mut actions: MessageWriter<Action>) {
+    let now = time.elapsed_secs();
     for event in events.read() {
-        if let Some(a) = read(&event.logical_key, event.state == ButtonState::Pressed, event.repeat, focus.media, &mut shift) {
+        if let Some(a) = read(&event.logical_key, event.state == ButtonState::Pressed, event.repeat, focus.media, &mut shift, &mut held, now) {
             debug!("key {:?} shift={} media={}: {a:?}", event.logical_key, *shift, focus.media);
             actions.write(a);
         }
     }
+    if let Some(a) = hold(&mut held, now) {
+        actions.write(a);
+    }
 }
 
-/// One key event: keeps `shift`, and gives the action of a first press.
-fn read(key: &Key, pressed: bool, repeat: bool, media: bool, shift: &mut bool) -> Option<Action> {
+/// One key event: keeps `shift`, and gives the action of a first press,
+/// or of an arrow's release: the tap it was, or the end of the scan it
+/// became. An arrow's press is kept in `held` until then.
+fn read(key: &Key, pressed: bool, repeat: bool, media: bool, shift: &mut bool, held: &mut Option<Held>, now: f32) -> Option<Action> {
     if *key == Key::Shift && !repeat {
         *shift = pressed;
     }
-    if !pressed || repeat {
+    if repeat {
         return None;
     }
-    action(key, *shift, media)
+    if !pressed {
+        return match held.take() {
+            Some(h) if h.key == *key => Some(if h.scanning { Action::ScanEnd } else { h.tap }),
+            other => {
+                *held = other;
+                None
+            }
+        };
+    }
+    match action(key, *shift, media)? {
+        tap @ (Action::Next | Action::Previous) => {
+            *held = Some(Held { key: key.clone(), tap, since: now, scanning: false });
+            None
+        }
+        a => Some(a),
+    }
+}
+
+/// An arrow down for `HOLD`: the scan starts, once.
+fn hold(held: &mut Option<Held>, now: f32) -> Option<Action> {
+    let h = held.as_mut().filter(|h| !h.scanning && now - h.since >= HOLD)?;
+    h.scanning = true;
+    Some(Action::Scan(if h.tap == Action::Next { Direction::Forward } else { Direction::Back }))
 }
 
 /// A click, the wheel, or the pointer moving more than a little: the end.
@@ -144,12 +200,34 @@ mod tests {
         // Shift down, Space down and up, Shift up: one hide, nothing else,
         // whether the events come in one frame or several.
         let mut shift = false;
+        let mut held = None;
         let events = [(Key::Shift, true), (Key::Space, true), (Key::Space, false), (Key::Shift, false), (Key::Space, true)];
-        let actions: Vec<_> = events.iter().filter_map(|(k, down)| read(k, *down, false, true, &mut shift)).collect();
+        let actions: Vec<_> = events.iter().filter_map(|(k, down)| read(k, *down, false, true, &mut shift, &mut held, 0.0)).collect();
         assert_eq!(actions, [Action::HideMedia, Action::PlayPause]);
         assert!(!shift);
         // A held key repeating is not pressed again.
-        assert_eq!(read(&Key::Space, true, true, true, &mut shift), None);
+        assert_eq!(read(&Key::Space, true, true, true, &mut shift, &mut held, 0.0), None);
+    }
+
+    #[test]
+    fn an_arrow_tapped_skips_on_release_and_held_scans_until_release() {
+        let (mut shift, mut held) = (false, None);
+        // A tap: nothing on the press, the skip on the release.
+        assert_eq!(read(&Key::ArrowRight, true, false, true, &mut shift, &mut held, 0.0), None);
+        assert_eq!(hold(&mut held, 0.1), None);
+        assert_eq!(read(&Key::ArrowRight, false, false, true, &mut shift, &mut held, 0.2), Some(Action::Next));
+        assert!(held.is_none());
+        // A hold: the scan once it has been down long enough, the end on release, no skip.
+        assert_eq!(read(&Key::ArrowLeft, true, false, true, &mut shift, &mut held, 1.0), None);
+        assert_eq!(hold(&mut held, 1.2), None);
+        assert_eq!(hold(&mut held, 1.0 + HOLD), Some(Action::Scan(Direction::Back)));
+        assert_eq!(hold(&mut held, 2.0), None, "the scan starts once");
+        assert_eq!(read(&Key::ArrowLeft, true, true, true, &mut shift, &mut held, 2.1), None, "the key repeating changes nothing");
+        assert_eq!(read(&Key::ArrowLeft, false, false, true, &mut shift, &mut held, 3.0), Some(Action::ScanEnd));
+        // Some other key coming up while an arrow is down is nothing, and the arrow stays held.
+        assert_eq!(read(&Key::ArrowRight, true, false, true, &mut shift, &mut held, 4.0), None);
+        assert_eq!(read(&Key::Space, false, false, true, &mut shift, &mut held, 4.1), None);
+        assert_eq!(read(&Key::ArrowRight, false, false, true, &mut shift, &mut held, 4.2), Some(Action::Next));
     }
 
     #[test]

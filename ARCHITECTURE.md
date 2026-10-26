@@ -148,7 +148,8 @@ The panel is not always there. It fades in when the track changes (or
 first appears), stays `hold` seconds, and fades out; a fade takes `fade`
 seconds. `[media]` in the config: `show`, `size` (the thumbnail's height
 as a fraction of the screen's; the text scales with it), `margin` (the gap
-below), `hold` and `fade`.
+below), `hold`, `fade` and `scan` (how many times real time a held arrow
+scans).
 
 **The keys.** A screensaver ends on any key, and this one does, except
 for the panel's keys, which depend on whether the panel is in:
@@ -157,14 +158,22 @@ for the panel's keys, which depend on whether the panel is in:
 |-------------|------------------|----------------------------------|
 | Space       | brings it in     | play / pause                     |
 | Shift+Space | nothing          | sends it out now                 |
-| Right       | ends the run     | next track                       |
-| Left        | ends the run     | start of the track, or previous  |
+| Right, tapped | ends the run   | next track                       |
+| Left, tapped  | ends the run   | start of the track, or previous  |
+| Right, held   | ends the run   | scans forward until released     |
+| Left, held    | ends the run   | scans back until released        |
 | anything else | ends the run   | ends the run                     |
 
-A control keeps the panel in for another `hold`. Left goes back to the
-start when more than three seconds in, else to the previous track, as a
-CD player does. Modifier keys on their own do nothing, so a chord can be
-pressed. Keys are read by what they mean (the logical key, after the
+A control keeps the panel in for another `hold`. Tap or hold is told by
+time, as on a remote: an arrow down for `HOLD` (0.35 s) is a hold, and a
+tap acts on its release. Left tapped goes back to the start when more
+than two seconds in, else to the previous track, as a CD player does. A
+scan steps every `STEP_EVERY` (0.25 s) by `scan` times that, through a
+cursor the panel keeps, so the bar and the clock follow at once; the
+player is sent each step with MPRIS `SetPosition` and the track's id,
+since a browser treats a relative `Seek` as its own fixed step whatever
+offset is asked for. Modifier keys on their own do nothing, so a chord
+can be pressed. Keys are read by what they mean (the logical key, after the
 layout), and Shift from the key stream in order, so a chord reads the
 same on any keyboard, virtual ones included. The table is `action` in
 `src/input.rs`, and nothing else decides what a key does.

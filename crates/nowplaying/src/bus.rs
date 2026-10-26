@@ -38,7 +38,7 @@ const ROOT_IFACE: &str = "org.mpris.MediaPlayer2";
 const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
 
 /// The player properties read on a first look and after an invalidation.
-const PLAYER_PROPERTIES: [&str; 7] = [
+const PLAYER_PROPERTIES: [&str; 8] = [
     "PlaybackStatus",
     "Rate",
     "Metadata",
@@ -46,6 +46,7 @@ const PLAYER_PROPERTIES: [&str; 7] = [
     "CanGoPrevious",
     "CanPlay",
     "CanPause",
+    "CanSeek",
 ];
 
 // ---------------------------------------------------------------- shared state
@@ -451,6 +452,7 @@ fn track_from(dict: &Dict<'_, '_>) -> Track {
     let mut track = Track::default();
     for (key, value) in dict.iter() {
         match as_str(key) {
+            Some("mpris:trackid") => track.id = as_path(value).unwrap_or_default(),
             Some("xesam:title") => track.title = as_str(value).unwrap_or_default().to_owned(),
             Some("xesam:artist") => track.artist = strings(value).join(", "),
             Some("xesam:album") => track.album = as_str(value).unwrap_or_default().to_owned(),
@@ -471,6 +473,15 @@ fn as_str<'v>(value: &'v Value<'_>) -> Option<&'v str> {
         Value::Str(s) => Some(s.as_str()),
         Value::Value(inner) => as_str(inner),
         _ => None,
+    }
+}
+
+/// An object path, or a string holding one.
+fn as_path(value: &Value<'_>) -> Option<String> {
+    match value {
+        Value::ObjectPath(p) => Some(p.as_str().to_owned()),
+        Value::Value(inner) => as_path(inner),
+        other => as_str(other).map(str::to_owned),
     }
 }
 
@@ -562,11 +573,16 @@ mod tests {
                 Value::from("file:///tmp/.org.chromium.Chromium.CfSZuP"),
             ),
             ("mpris:length", Value::I64(171_328_494)),
+            (
+                "mpris:trackid",
+                Value::ObjectPath(zbus::zvariant::ObjectPath::try_from("/com/brave/MediaPlayer2/TrackList/Track1").unwrap()),
+            ),
             ("xesam:album", Value::from("")),
             ("xesam:artist", artists(&["Seeker"])),
             ("xesam:title", Value::from("Losing My Ways")),
         ]);
         apply(&mut status, "Metadata", &value);
+        assert_eq!(status.track.as_ref().unwrap().id, "/com/brave/MediaPlayer2/TrackList/Track1");
         let track = status.track.expect("a track");
         assert_eq!(track.title, "Losing My Ways");
         assert_eq!(track.artist, "Seeker");

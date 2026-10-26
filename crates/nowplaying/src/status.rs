@@ -44,6 +44,9 @@ impl fmt::Display for Playback {
 /// The track a player is on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Track {
+    /// The player's id for the track (`mpris:trackid`, an object path), which
+    /// [`Watcher::seek_to`](crate::Watcher::seek_to) needs; or empty.
+    pub id: String,
     /// The title, or empty.
     pub title: String,
     /// The artists, joined with ", " when there are several; or empty.

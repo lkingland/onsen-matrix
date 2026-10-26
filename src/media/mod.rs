@@ -16,7 +16,11 @@
 //! when asked for with a key (`input.rs`), stays `[media] hold` seconds,
 //! and fades out again, each fade taking `[media] fade` seconds; that is
 //! `Presence` (`presence.rs`). While it is in, it tells the input it has
-//! the keys, and the keys drive the player through it.
+//! the keys, and the keys drive the player through it: a tap of an arrow
+//! skips, a hold scans through the track, a step every `STEP_EVERY`
+//! seconds at `[media] scan` times real time, from a cursor of its own so
+//! the bar and the clock follow the scan at once, whatever the player
+//! reports back.
 //!
 //! Nothing here reaches the bus. The watcher's change counter says when to
 //! redraw the text; the position is carried forward by the watcher and
@@ -28,11 +32,11 @@ mod presence;
 use bevy::prelude::*;
 use bevy::text::FontSource;
 use bevy::ui::UiTargetCamera;
-use nowplaying::{Status, Watcher};
+use nowplaying::Watcher;
 
 use crate::atlas;
 use crate::config::Config;
-use crate::input::{Action, Focus};
+use crate::input::{Action, Direction, Focus};
 use crate::scene::Walker;
 use presence::Presence;
 
@@ -44,11 +48,13 @@ const TITLE: f32 = 0.26;      // the title's text height
 const ARTIST: f32 = 0.19;     // the artist's
 const DETAIL: f32 = 0.17;     // the position line's
 const MARK: f32 = 0.17;       // the play or pause mark's height, before the position
+const BAR: f32 = 0.035;       // the progress bar's height
 const GAP: f32 = 0.16;        // between the thumbnail and the text
 const LEADING: f32 = 0.06;    // between the lines
 const TITLE_COLOUR: Color = Color::srgb(0.92, 1.0, 0.94);
 const ARTIST_COLOUR: Color = Color::srgb(0.55, 0.9, 0.65);
 const DETAIL_COLOUR: Color = Color::srgb(0.35, 0.55, 0.42);
+const BAR_ALPHA: f32 = 0.3;   // the bar's unfilled part, against the fill at full
 
 // -------------------------------------------------------------- behaviour
 /// Frames to keep trying a thumbnail the player has named but not finished
@@ -56,7 +62,9 @@ const DETAIL_COLOUR: Color = Color::srgb(0.35, 0.55, 0.42);
 const ART_RETRIES: u32 = 120;
 /// Left this far into a track goes back to its start; before that, to the
 /// previous track. What a CD player does.
-const RESTART_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+const RESTART_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+/// Seconds between the steps of a scan.
+const STEP_EVERY: f32 = 0.25;
 
 pub struct MediaPlugin;
 
@@ -68,7 +76,7 @@ impl Plugin for MediaPlugin {
                 open_panel.run_if(resource_exists::<Player>).run_if(not(resource_exists::<Panel>)),
                 // In order: what changed, what was asked, then the frame's
                 // presence and the drawing of it all.
-                (follow, act, tick_presence, load_art, tick_position, paint).chain().run_if(resource_exists::<Panel>),
+                (follow, act, tick_scan, tick_presence, load_art, tick_position, paint).chain().run_if(resource_exists::<Panel>),
             ),
         );
     }
@@ -102,6 +110,16 @@ struct Panel {
     track: Option<(String, String, String)>,
     art: Art,
     presence: Presence,
+    /// An arrow held: the scan under way.
+    scan: Option<Scan>,
+}
+
+/// A scan through the track: its direction, where it has got to, and when
+/// the next step is due.
+struct Scan {
+    direction: Direction,
+    cursor: std::time::Duration,
+    next: f32,
 }
 
 /// The thumbnail: none, one still being read, or the one on screen. Each
@@ -136,6 +154,22 @@ struct ArtNode;
 /// The play or pause mark's node, before the position.
 #[derive(Component)]
 struct MarkNode;
+
+/// The progress bar's two parts: the whole, and the fill up to the position.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum Bar {
+    Track,
+    Fill,
+}
+
+impl Bar {
+    fn colour(self) -> Color {
+        match self {
+            Bar::Track => DETAIL_COLOUR.with_alpha(BAR_ALPHA),
+            Bar::Fill => ARTIST_COLOUR,
+        }
+    }
+}
 
 /// Which line of text a node shows.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +228,12 @@ fn open_panel(mut commands: Commands, cfg: Res<Config>, font: Option<Res<PanelFo
                     children![
                         line(Line::Title, TITLE),
                         line(Line::Artist, ARTIST),
+                        (
+                            Bar::Track,
+                            Node { width: Val::Percent(100.0), height: vh(BAR), ..default() },
+                            BackgroundColor(Bar::Track.colour()),
+                            children![(Bar::Fill, Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Bar::Fill.colour()))],
+                        ),
                         (
                             Node { column_gap: vh(MARK * 0.6), align_items: AlignItems::Center, ..default() },
                             children![
@@ -262,6 +302,17 @@ fn act(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut
                 Some(s) if s.can_seek && s.position() > RESTART_AFTER => player.0.restart(),
                 _ => player.0.previous(),
             },
+            Action::Scan(direction) => match player.0.status().filter(|s| s.can_seek && s.track.is_some()) {
+                Some(s) => {
+                    panel.scan = Some(Scan { direction: *direction, cursor: s.position(), next: time.elapsed_secs() });
+                    Ok(())
+                }
+                None => Err(nowplaying::Error::Unsupported("seek")),
+            },
+            Action::ScanEnd => {
+                panel.scan = None;
+                Ok(())
+            }
             Action::End(_) => continue,
         };
         if let Err(e) = control {
@@ -269,6 +320,27 @@ fn act(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut
         }
         panel.presence.show(time.elapsed_secs(), cfg.media.hold);
     }
+}
+
+/// A scan's next step, when due: the cursor moves `[media] scan` times
+/// real time, within the track, and the player is sent there. The panel
+/// stays in for as long as the arrow is down.
+fn tick_scan(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut<Panel>) {
+    let now = time.elapsed_secs();
+    let Some(scan) = panel.scan.as_mut().filter(|s| now >= s.next) else { return };
+    let step = std::time::Duration::from_secs_f32(STEP_EVERY * cfg.media.scan.max(0.0));
+    let length = player.0.status().and_then(|s| s.track.and_then(|t| t.length));
+    scan.cursor = match scan.direction {
+        Direction::Forward => length.map_or(scan.cursor + step, |l| (scan.cursor + step).min(l)),
+        Direction::Back => scan.cursor.saturating_sub(step),
+    };
+    scan.next = now + STEP_EVERY;
+    let cursor = scan.cursor;
+    if let Err(e) = player.0.seek_to(cursor) {
+        warn!("media: scan: {e}");
+        panel.scan = None;
+    }
+    panel.presence.show(now, cfg.media.hold);
 }
 
 /// The frame's presence, and the keys claimed while the panel is in.
@@ -303,11 +375,24 @@ fn load_art(mut panel: ResMut<Panel>, mut images: ResMut<Assets<Image>>, mut art
     }
 }
 
-/// The position line and the mark before it, from the carried-forward
-/// position: the text changes once a second and is only touched then.
-fn tick_position(player: Res<Player>, marks: Res<Marks>, mut lines: Query<(&Line, &mut Text)>, mut mark: Query<&mut ImageNode, With<MarkNode>>) {
+/// The position line, the bar's fill and the mark, from the carried-forward
+/// position, or the scan's cursor while one is under way: the text changes
+/// once a second and the fill by tenths of a percent, and each is only
+/// touched then.
+fn tick_position(player: Res<Player>, panel: Res<Panel>, marks: Res<Marks>, mut lines: Query<(&Line, &mut Text)>, mut mark: Query<&mut ImageNode, With<MarkNode>>, mut bars: Query<(&Bar, &mut Node)>) {
     let status = player.0.status().filter(|s| s.track.is_some());
-    set(&mut lines, Line::Detail, &status.as_ref().map(detail).unwrap_or_default());
+    let position = panel.scan.as_ref().map(|s| s.cursor).or_else(|| status.as_ref().map(|s| s.position()));
+    let length = status.as_ref().and_then(|s| s.track.as_ref().and_then(|t| t.length));
+    set(&mut lines, Line::Detail, &position.map(|p| detail(p, length)).unwrap_or_default());
+    let fill = match (position, length) {
+        (Some(p), Some(l)) if !l.is_zero() => (p.as_secs_f64() / l.as_secs_f64() * 1000.0).round() as f32 / 10.0,
+        _ => 0.0,
+    };
+    for (_, mut node) in bars.iter_mut().filter(|(b, _)| **b == Bar::Fill) {
+        if node.width != Val::Percent(fill) {
+            node.width = Val::Percent(fill);
+        }
+    }
     let wanted = if status.is_some_and(|s| s.playing()) { &marks.playing } else { &marks.paused };
     for mut node in &mut mark {
         if node.image != *wanted {
@@ -319,7 +404,7 @@ fn tick_position(player: Res<Player>, marks: Res<Marks>, mut lines: Query<(&Line
 /// The presence, drawn: the alpha on every colour, and the row laid out
 /// only while there is something to see. Touched only when the alpha moved.
 #[allow(clippy::too_many_arguments)]
-fn paint(panel: Res<Panel>, mut painted: Local<Option<f32>>, mut row: Query<&mut Node, With<Row>>, mut art: Query<&mut ImageNode, (With<ArtNode>, Without<MarkNode>)>, mut mark: Query<&mut ImageNode, With<MarkNode>>, mut lines: Query<(&Line, &mut TextColor)>) {
+fn paint(panel: Res<Panel>, mut painted: Local<Option<f32>>, mut row: Query<&mut Node, With<Row>>, mut art: Query<&mut ImageNode, (With<ArtNode>, Without<MarkNode>)>, mut mark: Query<&mut ImageNode, With<MarkNode>>, mut lines: Query<(&Line, &mut TextColor)>, mut bars: Query<(&Bar, &mut BackgroundColor)>) {
     let alpha = panel.presence.alpha();
     if *painted == Some(alpha) {
         return;
@@ -337,15 +422,18 @@ fn paint(panel: Res<Panel>, mut painted: Local<Option<f32>>, mut row: Query<&mut
     for (line, mut colour) in &mut lines {
         colour.0 = line.colour().with_alpha(alpha);
     }
+    for (bar, mut colour) in &mut bars {
+        colour.0 = bar.colour().with_alpha(bar.colour().alpha() * alpha);
+    }
 }
 
 // ------------------------------------------------------------------- text
 
 /// `1:23 / 4:56`, or `1:23` alone with no length known.
-fn detail(s: &Status) -> String {
-    match s.track.as_ref().and_then(|t| t.length) {
-        Some(length) => format!("{} / {}", clock(s.position()), clock(length)),
-        None => clock(s.position()),
+fn detail(position: std::time::Duration, length: Option<std::time::Duration>) -> String {
+    match length {
+        Some(length) => format!("{} / {}", clock(position), clock(length)),
+        None => clock(position),
     }
 }
 
