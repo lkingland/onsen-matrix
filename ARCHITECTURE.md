@@ -166,7 +166,9 @@ for the panel's keys, which depend on whether the panel is in:
 
 A control keeps the panel in for another `hold`. Tap or hold is told by
 time, as on a remote: an arrow down for `HOLD` (0.35 s) is a hold, and a
-tap acts on its release. Left tapped goes back to the start when more
+tap acts once its release has stood for `GRACE` (0.1 s), because some
+keyboards repeat a held key as a train of releases and presses, and a
+press inside the grace is the key still down. Left tapped goes back to the start when more
 than two seconds in, else to the previous track, as a CD player does. A
 scan steps every `STEP_EVERY` (0.25 s) by `scan` times that, through a
 cursor the panel keeps, so the bar and the clock follow at once; the
