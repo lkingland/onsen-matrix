@@ -318,13 +318,12 @@ fn act(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut
                 Some(s) if s.can_seek && s.position() > RESTART_AFTER => player.0.restart(),
                 _ => player.0.previous(),
             },
-            Action::Scan(direction) => match player.0.status().filter(|s| s.can_seek) {
-                Some(s) if s.track.is_some() => {
-                    let track = s.track.as_ref().map(|t| t.id.clone()).unwrap_or_default();
-                    panel.scan = Some(Scan { direction: *direction, track, cursor: s.position(), next: time.elapsed_secs() });
+            Action::Scan(direction) => match player.0.status().filter(|s| s.can_seek).and_then(|s| Some((s.track.as_ref()?.id.clone(), s.position()))) {
+                Some((track, cursor)) => {
+                    panel.scan = Some(Scan { direction: *direction, track, cursor, next: time.elapsed_secs() });
                     Ok(())
                 }
-                _ => Err(nowplaying::Error::Unsupported("seek")),
+                None => Err(nowplaying::Error::Unsupported("seek")),
             },
             Action::ScanEnd => {
                 panel.scan = None;
