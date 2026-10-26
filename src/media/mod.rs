@@ -65,6 +65,9 @@ const ART_RETRIES: u32 = 120;
 const RESTART_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 /// Seconds between the steps of a scan.
 const STEP_EVERY: f32 = 0.25;
+/// A scan forward stops this short of the end: a player put at the very
+/// end goes on to the next track, and a scan must never do that.
+const END_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct MediaPlugin;
 
@@ -114,12 +117,25 @@ struct Panel {
     scan: Option<Scan>,
 }
 
-/// A scan through the track: its direction, where it has got to, and when
-/// the next step is due.
+/// A scan through the track: its direction, the track it is in, where it
+/// has got to, and when the next step is due.
 struct Scan {
     direction: Direction,
+    track: String,
     cursor: std::time::Duration,
     next: f32,
+}
+
+/// Where a scan's cursor goes next: a step on, kept within the track, and
+/// short of its end.
+fn advance(cursor: std::time::Duration, direction: Direction, step: std::time::Duration, length: Option<std::time::Duration>) -> std::time::Duration {
+    match direction {
+        Direction::Forward => match length {
+            Some(l) => (cursor + step).min(l.saturating_sub(END_MARGIN)),
+            None => cursor + step,
+        },
+        Direction::Back => cursor.saturating_sub(step),
+    }
 }
 
 /// The thumbnail: none, one still being read, or the one on screen. Each
@@ -302,12 +318,13 @@ fn act(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut
                 Some(s) if s.can_seek && s.position() > RESTART_AFTER => player.0.restart(),
                 _ => player.0.previous(),
             },
-            Action::Scan(direction) => match player.0.status().filter(|s| s.can_seek && s.track.is_some()) {
-                Some(s) => {
-                    panel.scan = Some(Scan { direction: *direction, cursor: s.position(), next: time.elapsed_secs() });
+            Action::Scan(direction) => match player.0.status().filter(|s| s.can_seek) {
+                Some(s) if s.track.is_some() => {
+                    let track = s.track.as_ref().map(|t| t.id.clone()).unwrap_or_default();
+                    panel.scan = Some(Scan { direction: *direction, track, cursor: s.position(), next: time.elapsed_secs() });
                     Ok(())
                 }
-                None => Err(nowplaying::Error::Unsupported("seek")),
+                _ => Err(nowplaying::Error::Unsupported("seek")),
             },
             Action::ScanEnd => {
                 panel.scan = None;
@@ -323,17 +340,18 @@ fn act(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut
 }
 
 /// A scan's next step, when due: the cursor moves `[media] scan` times
-/// real time, within the track, and the player is sent there. The panel
-/// stays in for as long as the arrow is down.
+/// real time, within the track and short of its end, and the player is
+/// sent there. The panel stays in for as long as the arrow is down. A
+/// scan ends on its own if the track changes under it.
 fn tick_scan(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut<Panel>) {
     let now = time.elapsed_secs();
     let Some(scan) = panel.scan.as_mut().filter(|s| now >= s.next) else { return };
+    let track = player.0.status().and_then(|s| s.track);
+    if track.as_ref().map(|t| t.id.as_str()) != Some(scan.track.as_str()) {
+        return panel.scan = None;
+    }
     let step = std::time::Duration::from_secs_f32(STEP_EVERY * cfg.media.scan.max(0.0));
-    let length = player.0.status().and_then(|s| s.track.and_then(|t| t.length));
-    scan.cursor = match scan.direction {
-        Direction::Forward => length.map_or(scan.cursor + step, |l| (scan.cursor + step).min(l)),
-        Direction::Back => scan.cursor.saturating_sub(step),
-    };
+    scan.cursor = advance(scan.cursor, scan.direction, step, track.and_then(|t| t.length));
     scan.next = now + STEP_EVERY;
     let cursor = scan.cursor;
     if let Err(e) = player.0.seek_to(cursor) {
@@ -455,6 +473,17 @@ fn set(lines: &mut Query<(&Line, &mut Text)>, line: Line, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_stays_within_the_track_and_short_of_its_end() {
+        use std::time::Duration as D;
+        let (step, length) = (D::from_secs(2), Some(D::from_secs(10)));
+        assert_eq!(advance(D::from_secs(5), Direction::Forward, step, length), D::from_secs(7));
+        assert_eq!(advance(D::from_secs(8), Direction::Forward, step, length), D::from_secs(9), "a second short of the end, never at it");
+        assert_eq!(advance(D::from_secs(9), Direction::Forward, step, length), D::from_secs(9), "and it stays there");
+        assert_eq!(advance(D::from_secs(1), Direction::Back, step, length), D::ZERO);
+        assert_eq!(advance(D::from_secs(5), Direction::Forward, step, None), D::from_secs(7), "no length known: on it goes");
+    }
 
     #[test]
     fn clock_reads_as_a_player_shows_it() {
