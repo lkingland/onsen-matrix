@@ -187,10 +187,21 @@ impl Watcher {
         let micros = |d: Duration| i64::try_from(d.as_micros()).unwrap_or(i64::MAX);
         match track.map(|t| t.id.as_str()).filter(|id| !id.is_empty()) {
             Some(id) => {
-                let path = zbus::zvariant::ObjectPath::try_from(id.to_owned()).map_err(zbus::Error::from)?;
-                bus::call(&self.conn, &status.bus_name, "SetPosition", &(path, micros(target)))?;
+                let path = zbus::zvariant::ObjectPath::try_from(id.to_owned())
+                    .map_err(zbus::Error::from)?;
+                bus::call(
+                    &self.conn,
+                    &status.bus_name,
+                    "SetPosition",
+                    &(path, micros(target)),
+                )?;
             }
-            None => bus::call(&self.conn, &status.bus_name, "Seek", &(micros(target) - micros(status.position()),))?,
+            None => bus::call(
+                &self.conn,
+                &status.bus_name,
+                "Seek",
+                &(micros(target) - micros(status.position()),),
+            )?,
         }
         Ok(())
     }

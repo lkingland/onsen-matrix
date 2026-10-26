@@ -575,14 +575,22 @@ mod tests {
             ("mpris:length", Value::I64(171_328_494)),
             (
                 "mpris:trackid",
-                Value::ObjectPath(zbus::zvariant::ObjectPath::try_from("/com/brave/MediaPlayer2/TrackList/Track1").unwrap()),
+                Value::ObjectPath(
+                    zbus::zvariant::ObjectPath::try_from(
+                        "/com/brave/MediaPlayer2/TrackList/Track1",
+                    )
+                    .unwrap(),
+                ),
             ),
             ("xesam:album", Value::from("")),
             ("xesam:artist", artists(&["Seeker"])),
             ("xesam:title", Value::from("Losing My Ways")),
         ]);
         apply(&mut status, "Metadata", &value);
-        assert_eq!(status.track.as_ref().unwrap().id, "/com/brave/MediaPlayer2/TrackList/Track1");
+        assert_eq!(
+            status.track.as_ref().unwrap().id,
+            "/com/brave/MediaPlayer2/TrackList/Track1"
+        );
         let track = status.track.expect("a track");
         assert_eq!(track.title, "Losing My Ways");
         assert_eq!(track.artist, "Seeker");
