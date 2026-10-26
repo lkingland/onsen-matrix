@@ -18,9 +18,12 @@
 //! `Presence` (`presence.rs`). While it is in, it tells the input it has
 //! the keys, and the keys drive the player through it: a tap of an arrow
 //! skips, a hold scans through the track, a step every `STEP_EVERY`
-//! seconds at `[media] scan` times real time, from a cursor of its own so
-//! the bar and the clock follow the scan at once, whatever the player
-//! reports back.
+//! seconds, at `[media] scan` times real time to begin with and climbing
+//! to `[media] scan_max` over the first `RAMP` seconds of the hold, so a
+//! flick moves a little and a long hold crosses an hour of a mix. The scan
+//! runs from a cursor of its own, so the bar and the clock follow it at
+//! once, whatever the player reports back, and the rate shows after the
+//! clock while it lasts.
 //!
 //! Nothing here reaches the bus. The watcher's change counter says when to
 //! redraw the text; the position is carried forward by the watcher and
@@ -65,6 +68,8 @@ const ART_RETRIES: u32 = 120;
 const RESTART_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 /// Seconds between the steps of a scan.
 const STEP_EVERY: f32 = 0.25;
+/// Seconds a scan takes to climb from `scan` to `scan_max`.
+const RAMP: f32 = 6.0;
 /// A scan forward stops this short of the end: a player put at the very
 /// end goes on to the next track, and a scan must never do that.
 const END_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
@@ -117,13 +122,32 @@ struct Panel {
     scan: Option<Scan>,
 }
 
-/// A scan through the track: its direction, the track it is in, where it
-/// has got to, and when the next step is due.
+/// A scan through the track: its direction, the track it is in, when it
+/// began, where it has got to, and when the next step is due.
 struct Scan {
     direction: Direction,
     track: String,
+    since: f32,
     cursor: std::time::Duration,
     next: f32,
+}
+
+impl Scan {
+    /// How many times real time the scan runs `held` seconds in: from
+    /// `scan` up to `scan_max` by a steady factor, there by `RAMP`.
+    fn rate(cfg: &Config, held: f32) -> f32 {
+        let (from, to) = (cfg.media.scan.max(1.0), cfg.media.scan_max.max(cfg.media.scan));
+        from * (to / from).powf((held / RAMP).clamp(0.0, 1.0))
+    }
+
+    /// The rate's mark for the position line: `»12x` or `«12x`.
+    fn label(&self, cfg: &Config, now: f32) -> String {
+        let arrows = match self.direction {
+            Direction::Forward => "»",
+            Direction::Back => "«",
+        };
+        format!("{arrows}{:.0}x", Self::rate(cfg, now - self.since))
+    }
 }
 
 /// Where a scan's cursor goes next: a step on, kept within the track, and
@@ -320,7 +344,8 @@ fn act(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut
             },
             Action::Scan(direction) => match player.0.status().filter(|s| s.can_seek).and_then(|s| Some((s.track.as_ref()?.id.clone(), s.position()))) {
                 Some((track, cursor)) => {
-                    panel.scan = Some(Scan { direction: *direction, track, cursor, next: time.elapsed_secs() });
+                    let now = time.elapsed_secs();
+                    panel.scan = Some(Scan { direction: *direction, track, since: now, cursor, next: now });
                     Ok(())
                 }
                 None => Err(nowplaying::Error::Unsupported("seek")),
@@ -338,8 +363,8 @@ fn act(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut
     }
 }
 
-/// A scan's next step, when due: the cursor moves `[media] scan` times
-/// real time, within the track and short of its end, and the player is
+/// A scan's next step, when due: the cursor moves at the scan's rate for
+/// the moment, within the track and short of its end, and the player is
 /// sent there. The panel stays in for as long as the arrow is down. A
 /// scan ends on its own if the track changes under it.
 fn tick_scan(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: ResMut<Panel>) {
@@ -349,7 +374,7 @@ fn tick_scan(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: 
     if track.as_ref().map(|t| t.id.as_str()) != Some(scan.track.as_str()) {
         return panel.scan = None;
     }
-    let step = std::time::Duration::from_secs_f32(STEP_EVERY * cfg.media.scan.max(0.0));
+    let step = std::time::Duration::from_secs_f32(STEP_EVERY * Scan::rate(&cfg, now - scan.since));
     scan.cursor = advance(scan.cursor, scan.direction, step, track.and_then(|t| t.length));
     scan.next = now + STEP_EVERY;
     let cursor = scan.cursor;
@@ -393,14 +418,18 @@ fn load_art(mut panel: ResMut<Panel>, mut images: ResMut<Assets<Image>>, mut art
 }
 
 /// The position line, the bar's fill and the mark, from the carried-forward
-/// position, or the scan's cursor while one is under way: the text changes
-/// once a second and the fill by tenths of a percent, and each is only
-/// touched then.
-fn tick_position(player: Res<Player>, panel: Res<Panel>, marks: Res<Marks>, mut lines: Query<(&Line, &mut Text)>, mut mark: Query<&mut ImageNode, With<MarkNode>>, mut bars: Query<(&Bar, &mut Node)>) {
+/// position, or the scan's cursor and rate while one is under way: the
+/// text changes once a second and the fill by tenths of a percent, and
+/// each is only touched then.
+fn tick_position(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, panel: Res<Panel>, marks: Res<Marks>, mut lines: Query<(&Line, &mut Text)>, mut mark: Query<&mut ImageNode, With<MarkNode>>, mut bars: Query<(&Bar, &mut Node)>) {
     let status = player.0.status().filter(|s| s.track.is_some());
     let position = panel.scan.as_ref().map(|s| s.cursor).or_else(|| status.as_ref().map(|s| s.position()));
     let length = status.as_ref().and_then(|s| s.track.as_ref().and_then(|t| t.length));
-    set(&mut lines, Line::Detail, &position.map(|p| detail(p, length)).unwrap_or_default());
+    let mut text = position.map(|p| detail(p, length)).unwrap_or_default();
+    if let Some(scan) = &panel.scan {
+        text = format!("{text}   {}", scan.label(&cfg, time.elapsed_secs()));
+    }
+    set(&mut lines, Line::Detail, &text);
     let fill = match (position, length) {
         (Some(p), Some(l)) if !l.is_zero() => (p.as_secs_f64() / l.as_secs_f64() * 1000.0).round() as f32 / 10.0,
         _ => 0.0,
@@ -482,6 +511,20 @@ mod tests {
         assert_eq!(advance(D::from_secs(9), Direction::Forward, step, length), D::from_secs(9), "and it stays there");
         assert_eq!(advance(D::from_secs(1), Direction::Back, step, length), D::ZERO);
         assert_eq!(advance(D::from_secs(5), Direction::Forward, step, None), D::from_secs(7), "no length known: on it goes");
+    }
+
+    #[test]
+    fn a_scan_climbs_from_scan_to_scan_max_by_ramp_and_no_further() {
+        let mut cfg = Config::default();
+        (cfg.media.scan, cfg.media.scan_max) = (8.0, 20.0);
+        assert_eq!(Scan::rate(&cfg, 0.0), 8.0);
+        assert!((Scan::rate(&cfg, RAMP / 2.0) - (8.0f32 * 20.0).sqrt()).abs() < 1e-3, "half way along, the geometric middle");
+        assert_eq!(Scan::rate(&cfg, RAMP), 20.0);
+        assert_eq!(Scan::rate(&cfg, RAMP * 3.0), 20.0);
+        cfg.media.scan_max = 4.0;
+        assert_eq!(Scan::rate(&cfg, RAMP), 8.0, "a ceiling below the start is the start");
+        let scan = Scan { direction: Direction::Back, track: String::new(), since: 1.0, cursor: std::time::Duration::ZERO, next: 0.0 };
+        assert_eq!(scan.label(&cfg, 1.0), "«8x");
     }
 
     #[test]

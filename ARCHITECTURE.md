@@ -148,8 +148,8 @@ The panel is not always there. It fades in when the track changes (or
 first appears), stays `hold` seconds, and fades out; a fade takes `fade`
 seconds. `[media]` in the config: `show`, `size` (the thumbnail's height
 as a fraction of the screen's; the text scales with it), `margin` (the gap
-below), `hold`, `fade` and `scan` (how many times real time a held arrow
-scans).
+below), `hold`, `fade`, `scan` (how many times real time a held arrow
+scans to begin with) and `scan_max` (what it climbs to).
 
 **The keys.** A screensaver ends on any key, and this one does, except
 for the panel's keys, which depend on whether the panel is in:
@@ -170,8 +170,11 @@ tap acts once its release has stood for `GRACE` (0.1 s), because some
 keyboards repeat a held key as a train of releases and presses, and a
 press inside the grace is the key still down. Left tapped goes back to the start when more
 than two seconds in, else to the previous track, as a CD player does. A
-scan steps every `STEP_EVERY` (0.25 s) by `scan` times that, through a
-cursor the panel keeps, so the bar and the clock follow at once; the
+scan steps every `STEP_EVERY` (0.25 s) at a rate that climbs from `scan`
+to `scan_max` by a steady factor over the first `RAMP` (6 s) of the hold,
+so a flick moves a little and a long hold crosses an hour of a mix, shown
+after the clock as `»12x` or `«12x`; it runs through a cursor the panel
+keeps, so the bar and the clock follow at once; the
 player is sent each step with MPRIS `SetPosition` and the track's id,
 since a browser treats a relative `Seek` as its own fixed step whatever
 offset is asked for. Modifier keys on their own do nothing, so a chord
