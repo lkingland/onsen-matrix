@@ -243,7 +243,7 @@ impl Analyzer {
         frame.hits.clear();
         frame.hits.extend_from_slice(self.motion.hits());
         frame.presence = self.motion.presence();
-        frame.sound = self.raw.signal && listening;
+        frame.sound = self.motion.sound();
     }
 
     /// A counter that moves with every analysis, a hundred a second while

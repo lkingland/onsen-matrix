@@ -38,6 +38,8 @@ pub struct Motion {
     /// The height of each peak that landed in the last update, else 0.
     hits: Vec<f32>,
     presence: f32,
+    /// Whether there was sound at the last update.
+    sound: bool,
     last: Option<f32>,
 }
 
@@ -61,6 +63,7 @@ impl Motion {
         self.hits.fill(0.0);
 
         let sound = signal && listening;
+        self.sound = sound;
         let step = if sound { dt / FADE_IN } else { -dt / FADE_OUT };
         self.presence = (self.presence + step).clamp(0.0, 1.0);
 
@@ -122,6 +125,12 @@ impl Motion {
     /// How much of the picture to show, 0 to 1.
     pub fn presence(&self) -> f32 {
         self.presence
+    }
+
+    /// Whether there was sound at the last update: listening, and the
+    /// analysis passed the gate.
+    pub fn sound(&self) -> bool {
+        self.sound
     }
 }
 

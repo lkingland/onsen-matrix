@@ -73,6 +73,8 @@ const TRAIL_FADE: f32 = 0.6;     // seconds over which a trail cell fades, e-fol
 const LIGHT: f32 = 1.5;          // how much a drop passing through a lit cell brightens it: 1 + LIGHT at the full
 const LIGHT_WHITE: f32 = 0.3;    // and how much whiter
 const SELF_LIGHT: f32 = 0.667;   // a drop's own glow, of its brightness: what the lift above gave it on average
+// The bars letting go: src/spectrum.rs keeps them for LET_GO_LIFE seconds,
+// which must outlast the fall these four make; change one, check the other.
 const LET_GO_SCATTER: f32 = 0.8; // seconds over which a stopped bar's cells let go, each at its own moment
 const LET_GO_SPEED: f32 = 1.0;   // rows a second a cell falls as it lets go
 const LET_GO_G: f32 = 6.0;       // and its fall's speeding up, rows a second a second
@@ -199,6 +201,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     lo = select(min(a, b), 0.0, left < 0.5 && right > 0.5);
     hi = max(a, b);
   }
+  lo = clamp(lo, 0.0, 1.0);
+  hi = clamp(hi, 0.0, 1.0);
   let level = span(0u, lo, hi) * params.rows;
   let peak = span(params.bands, lo, hi) * params.rows;
 

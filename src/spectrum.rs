@@ -292,7 +292,7 @@ const CUTOFF: f32 = 0.02;
 /// and handed to the shader, so the shader needs no clock of this side's.
 #[derive(Debug, Clone)]
 struct Drops {
-    drops: Vec<Drop>,
+    drops: Vec<Falling>,
     /// The slot each band fills next.
     next: Vec<usize>,
     /// Where each band's column is in the text: the next drop reads on
@@ -302,8 +302,10 @@ struct Drops {
     text: u32,
 }
 
+/// One drop in its slot: where and when it set out. (Not `Drop`, which
+/// would shadow the trait.)
 #[derive(Debug, Clone, Copy, Default)]
-struct Drop {
+struct Falling {
     /// The row it starts from, counted up from the bottom.
     top: f32,
     /// The height its peak landed at, 0 to 1.
@@ -318,7 +320,7 @@ impl Drops {
     /// Room for `bands`, their columns reading a text of `text` characters.
     fn new(bands: usize, text: usize) -> Self {
         let text = text.max(1) as u32;
-        Self { drops: vec![Drop::default(); bands * SLOTS], next: vec![0; bands], read: (0..bands as u32).map(|b| b * PASSAGE % text).collect(), text }
+        Self { drops: vec![Falling::default(); bands * SLOTS], next: vec![0; bands], read: (0..bands as u32).map(|b| b * PASSAGE % text).collect(), text }
     }
 
     /// Starts a drop for every band whose peak landed (`hits`, a height 0
@@ -333,7 +335,7 @@ impl Drops {
             let top = (h * rows).floor().min(rows - 1.0);
             let at = self.read[b];
             self.read[b] = (at + top as u32 + 1) % self.text;
-            self.drops[b * SLOTS + slot] = Drop { top, height: h.min(1.0), born: now, at, live: true };
+            self.drops[b * SLOTS + slot] = Falling { top, height: h.min(1.0), born: now, at, live: true };
         }
     }
 
@@ -418,7 +420,9 @@ impl Breath {
 /// Seconds a bar's level is held as it falls, so the bars let go as they
 /// stood before the silence was heard, not as they had sunk by then.
 const HOLD: f32 = 0.3;
-/// Seconds after letting go that the bars are gone: fallen and faded.
+/// Seconds after letting go that the bars are gone: fallen and faded. It
+/// outlasts the fall spectrum.wesl draws (LET_GO_SCATTER, LET_GO_SPEED,
+/// LET_GO_G, LET_GO_FADE) at the shipped rows; change one, check the other.
 const LET_GO_LIFE: f32 = 4.0;
 
 /// The bars letting go when the music stops: each band's level held a
@@ -427,7 +431,10 @@ const LET_GO_LIFE: f32 = 4.0;
 /// hidden. The sound returning brings the live bars back.
 #[derive(Debug, Default)]
 struct LetGo {
-    /// Each band's highest level in the last HOLD seconds, and when.
+    /// Each band's level held, and since when: a level at or above the
+    /// held one takes its place, and once HOLD seconds pass the current one
+    /// does, so the bars sinking just before the silence is heard are let
+    /// go as they stood.
     held: Vec<(f32, f32)>,
     /// The bars as they let go; empty while they stand.
     levels: Vec<f32>,
