@@ -30,7 +30,7 @@ still: a run of snapshots of one tone, taken close together while the
        of a cell at that speed).
 
 The --tone and still checks assume layout = "rise" (low notes on the
-left). W, H and R are the [spectrum] width, height and rows (defaults 0.2,
+left). W, H and R are the [spectrum] width, height and rows (defaults 0.3,
 0.139, 12). F_LO, F_HI and EDGE are copies of the crate's and the shader's
 constants (crates/spectrum/src/analysis.rs, assets/shaders/spectrum.wesl);
 change them together. Reads the PNG through ImageMagick. Exits 1 if any
@@ -89,7 +89,7 @@ def brightest(sums):
 
 def options(argv, known):
     """The paths, and the options with their defaults; unknown ones are a usage error."""
-    opts = {"width": 0.2, "height": 0.139, "rows": 12.0, "tone": None, "size": False}
+    opts = {"width": 0.3, "height": 0.139, "rows": 12.0, "tone": None, "size": False}
     paths, it = [], iter(argv)
     for a in it:
         if not a.startswith("--"):

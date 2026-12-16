@@ -314,5 +314,8 @@ mod tests {
         assert!((g.cell - 25.02).abs() < 0.01);
         assert!(g.rect.x > 3840.0 && g.rect.z < 7680.0, "inside the middle display");
         assert_eq!(g.ndc, Vec4::new(-0.2, -1.0, 0.2, -1.0 + 0.278));
+        // The default width, too, stays on the middle display.
+        let d = Geometry::new(UVec2::new(11520, 2160), crate::config::Spectrum::default().width, 0.139, 12);
+        assert!(d.rect.x > 3840.0 && d.rect.z < 7680.0, "{:?}", d.rect);
     }
 }
