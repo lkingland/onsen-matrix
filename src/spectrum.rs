@@ -112,6 +112,7 @@ struct Band {
     drops: Drops,
     written: Vec<f32>,
     let_go: LetGo,
+    breath: Breath,
 }
 
 /// The frame buffer's length: the levels, the peaks, STRIDE floats for
@@ -172,7 +173,7 @@ fn spawn_band(mut commands: Commands, cfg: Res<Config>, canvas: Option<Res<Canva
     };
     let material = materials.add(SpectrumMaterial { atlas: rain.atlas.clone(), frame: buffer.clone(), text: rain.text_buffer.clone(), params });
     commands.spawn((Mesh3d(meshes.add(quad())), MeshMaterial3d(material.clone()), Transform::default(), NoFrustumCulling));
-    commands.insert_resource(Band { material, buffer, data, drops: Drops::new(BANDS), written: Vec::new(), let_go: LetGo::default() });
+    commands.insert_resource(Band { material, buffer, data, drops: Drops::new(BANDS), written: Vec::new(), let_go: LetGo::default(), breath: Breath::default() });
 }
 
 /// Once a frame: listen or not, read the bands, and send them and the look
@@ -209,7 +210,7 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
     if let Some(mut material) = materials.get_mut(&band.material) {
         let s = &cfg.spectrum;
         let p = &mut material.params;
-        p.bright = brightness(s.brightness, frame.presence, playing.panel, s.duck);
+        p.bright = brightness(s.brightness, frame.presence, playing.panel, s.duck) * band.breath.update(now, &frame.levels, s.breath);
         p.steady = brightness(s.brightness, 1.0, playing.panel, s.duck);
         p.since = band.let_go.since(now);
         p.offset = slide(now, s.drift, s.drift_period) * p.cell;
@@ -332,6 +333,51 @@ impl Drops {
                 out.extend_from_slice(&[0.0; STRIDE]);
             }
         }
+    }
+}
+
+/// The bass: the lowest bands, about 40 to 140 Hz.
+const BASS: usize = 20;
+/// Seconds over which the bass's average follows it; a hit stands out from
+/// it.
+const BASS_SLOW: f32 = 0.6;
+/// How far above its average the bass must rise to be a hit; twice this
+/// is a hard one, breathing in full. It must sink back under half of it
+/// before another.
+const KICK: f32 = 0.15;
+/// Seconds the breath takes in, and over which it goes out (e-folds).
+const BREATH_IN: f32 = 0.04;
+const BREATH_OUT: f32 = 0.4;
+
+/// The band's breath on a bass hit: a sudden rise of the bass above its
+/// average lifts the band's brightness, by up to `breath`, and it settles.
+#[derive(Debug, Default)]
+struct Breath {
+    slow: Option<f32>,
+    last: f32,
+    /// When the last hit came, and how hard, 0 to 1.
+    hit: Option<(f32, f32)>,
+    armed: bool,
+}
+
+impl Breath {
+    /// The brightness factor at `now`, 1 at rest.
+    fn update(&mut self, now: f32, levels: &[f32], breath: f32) -> f32 {
+        let bass = levels.iter().take(BASS).sum::<f32>() / BASS.min(levels.len()).max(1) as f32;
+        let slow = *self.slow.get_or_insert(bass);
+        let rise = bass - slow;
+        if rise > KICK && self.armed {
+            self.hit = Some((now, (rise / (2.0 * KICK)).min(1.0)));
+            self.armed = false;
+        } else if rise < KICK / 2.0 {
+            self.armed = true;
+        }
+        let dt = (now - self.last).max(0.0);
+        self.last = now;
+        self.slow = Some(slow + (bass - slow) * (1.0 - (-dt / BASS_SLOW).exp()));
+        let Some((at, hard)) = self.hit else { return 1.0 };
+        let t = now - at;
+        1.0 + breath.max(0.0) * hard * (t / BREATH_IN).min(1.0) * (-(t - BREATH_IN).max(0.0) / BREATH_OUT).exp()
     }
 }
 
@@ -506,6 +552,57 @@ mod tests {
         d.write(0.0, Fall { loud: 0.0, ..fall }, &mut out);
         assert_eq!((out[SLOTS * STRIDE + 3], out[SLOTS * STRIDE + 6]), (1.0, 0.0));
         assert_eq!((out[2 * SLOTS * STRIDE + 3], out[2 * SLOTS * STRIDE + 6]), (1.0, 0.0));
+    }
+
+    /// The breath fed `bass` in the bass bands and `treble` in the rest at
+    /// 60 a second from `from` to `to`; the largest factor it gave.
+    fn breathe(b: &mut Breath, from: f32, to: f32, bass: f32, treble: f32) -> f32 {
+        let mut levels = vec![treble; BANDS];
+        levels[..BASS].fill(bass);
+        let (mut t, mut most) = (from, 0.0f32);
+        while t < to {
+            most = most.max(b.update(t, &levels, 0.1));
+            t += 1.0 / 60.0;
+        }
+        most
+    }
+
+    #[test]
+    fn a_steady_bass_does_not_breathe() {
+        let mut b = Breath::default();
+        breathe(&mut b, 0.0, 3.0, 0.7, 0.5);
+        assert!((breathe(&mut b, 3.0, 6.0, 0.7, 0.5) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_bass_hit_lifts_the_band_and_it_settles() {
+        let mut b = Breath::default();
+        breathe(&mut b, 0.0, 2.0, 0.3, 0.3);
+        let most = breathe(&mut b, 2.0, 2.2, 0.8, 0.3);
+        assert!(most > 1.09 && most <= 1.1 + 1e-6, "a hard hit lifts it by the breath: {most}");
+        let after = breathe(&mut b, 2.2, 3.6, 0.8, 0.3);
+        let now = breathe(&mut b, 3.6, 3.62, 0.8, 0.3);
+        assert!(after > 1.0 && now < 1.01, "and it settles: {now}");
+        // A softer hit, less.
+        let mut b = Breath::default();
+        breathe(&mut b, 0.0, 2.0, 0.3, 0.3);
+        let soft = breathe(&mut b, 2.0, 2.2, 0.5, 0.3);
+        assert!(soft > 1.03 && soft < most, "{soft}");
+    }
+
+    #[test]
+    fn a_treble_hit_does_not_breathe_nor_with_breath_zero() {
+        let mut b = Breath::default();
+        breathe(&mut b, 0.0, 2.0, 0.3, 0.3);
+        assert!((breathe(&mut b, 2.0, 3.0, 0.3, 0.9) - 1.0).abs() < 1e-3, "treble");
+        let mut b = Breath::default();
+        let mut levels = vec![0.3; BANDS];
+        let mut t = 0.0;
+        while t < 2.0 {
+            assert_eq!(b.update(t, &levels, 0.0), 1.0);
+            levels[..BASS].fill(if t > 1.0 { 0.9 } else { 0.3 });
+            t += 1.0 / 60.0;
+        }
     }
 
     /// The let-go fed `level` in every band at 60 a second from `from` to
