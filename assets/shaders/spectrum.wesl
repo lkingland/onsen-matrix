@@ -57,6 +57,8 @@ const STRIDE: u32 = 8u;          // floats a drop slot takes: height, opacity, s
 const TRAIL: u32 = 4u;           // cells of trail a drop leaves above it, at most
 const TRAIL_BRIGHT: f32 = 0.65;  // a trail cell as the drop left it, of the drop's brightness
 const TRAIL_FADE: f32 = 0.6;     // seconds over which a trail cell fades, e-folds
+const LIGHT: f32 = 1.5;          // how much a drop passing through a lit cell brightens it: 1 + LIGHT at the full
+const LIGHT_WHITE: f32 = 0.3;    // and how much whiter
 const LET_GO_SCATTER: f32 = 0.8; // seconds over which a stopped bar's cells let go, each at its own moment
 const LET_GO_SPEED: f32 = 1.0;   // rows a second a cell falls as it lets go
 const LET_GO_G: f32 = 6.0;       // and its fall's speeding up, rows a second a second
@@ -218,6 +220,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
   let n = arrayLength(&text);
   var col = vec3<f32>(0.0);
+  var lit = 0.0;
   if (bright > 0.0) {
     col = tube(character(column, row), uv, px, globals.time);
     col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), white) * bright;
@@ -243,6 +246,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
       let start = frame[at + 5u];
       let reads = u32(frame[at + 2u]);
       let gain = DROP * frame[at + 3u] * opacity;
+      // It lights the bar's cell it passes through, by how much it overlaps
+      // the cell, as light through a glyph.
+      lit += max(1.0 - abs(y - row), 0.0) * frame[at + 3u] * opacity;
       let into = up - y;
       if (into >= 0.0 && into < 1.0) {
         let low = pow(BOTTOM, 1.0 - clamp(y / max(top_row, 1.0), 0.0, 1.0));
@@ -261,6 +267,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
       }
     }
   }
+  if (lit > 0.0 && any(col > vec3<f32>(0.0))) {
+    let l = min(lit, 1.5);
+    col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), min(LIGHT_WHITE * l, 1.0)) * (1.0 + LIGHT * l);
+  }
+
   // The bars letting go, the music having stopped: each cell of them as
   // they stood lets go at a moment of its own, falls, speeding up, and
   // fades, so the band rains away. Cells only fall, so the ones that can
