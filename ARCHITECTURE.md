@@ -90,7 +90,9 @@ terminal logs to `~/.local/state/onsen-matrix/log`.
   what is playing, under the panel. One quad, one material: the shader
   draws a lattice of square cells over the band, each column as tall as
   the loudest band it spans, in the rain's characters and look. The Rust
-  side decides when to listen and sends the levels each frame.
+  side decides when to listen, keeps the drops, the letting go and the
+  breath, and sends them and the levels each frame, packed by one function
+  into one buffer whose layout it alone decides.
 - `crates/spectrum`: the analysis behind it, with no Bevy in it: the
   capture, the bands, their motion. Its README has the details.
 - `crates/nowplaying`: the library behind the panel, with no Bevy in it. It
@@ -231,10 +233,23 @@ the panel is in. The cells' lattice slides `drift` cells either way over
 while each column's height follows the frequencies under it, so the shape
 holds still as the lattice moves. `layout = "mirror"` puts the low notes in
 the centre. A column at full height keeps its head, and its cap, in the
-top row. The bars fade toward the bottom, to 15% in the bottom row, and the
-band's ends fade a column at a time, to 15% at the outermost, so it blends
-into the rain rather than showing its edges; the heads and caps keep their
-glow except at the ends.
+top row. The bars fade toward the bottom, to about 5% in the bottom row and
+little more in the next, so they dissolve before the floor, and the band's
+ends fade a column at a time, to 15% at the outermost, so it blends into
+the rain rather than showing its edges; the heads and caps keep their glow
+except at the ends.
+
+Each peak that lands (the level turns down from it) leaves its character
+to fall as rain does, at `fall` rows a second, fading over `fade`, with a
+short trail of characters fading in place behind it. A drop reads the
+sutra as it falls, a character for each row, and each column reads on
+through a passage of its own, drop after drop. A bass drop falls slower,
+lasts longer and glows brighter than a treble one (`weight`), a peak that
+lands high leaves a brighter, whiter drop than one that lands low (`loud`),
+and a drop lights the bar's characters it falls through. When the sound
+stops, the bars let go as they stood: each character falls at its own
+moment and fades, so the band rains away; the sound returning brings them
+back. On a bass hit the band brightens a little and settles (`breath`).
 
 The band is centred on the canvas, its bottom edge the canvas's. Displays
 of unequal height show the top of the canvas (`rect` in `host.rs`), so a
@@ -243,9 +258,11 @@ not handled.
 
 `[spectrum]` in the config: `show`, `width` and `height` (fractions of the
 picture's), `rows` (cells in a column, so their size), `brightness`,
-`duck`, `drift`, `drift_period`, `layout`, `tilt` and `range`. Setting
-`ONSEN_MATRIX_SPECTRUM` to `tone=1000`, `sweep`, `pink` or `silence` plays
-that instead of the speakers, for tuning the look.
+`duck`, `drift`, `drift_period`, `layout`, `fall`, `fade`, `weight`,
+`loud`, `breath`, `tilt` and `range`. Setting `ONSEN_MATRIX_SPECTRUM` to
+`tone=1000`, `sweep`, `pink`, `pulse` (six seconds of pink noise, four of
+silence, to see the band let go) or `silence` plays that instead of the
+speakers, for tuning the look.
 
 ## The characters
 

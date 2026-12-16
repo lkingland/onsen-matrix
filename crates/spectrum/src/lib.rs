@@ -36,7 +36,7 @@ mod synth;
 #[cfg(test)]
 mod tests;
 
-pub use synth::Synth;
+pub use synth::{Synth, UnknownSynth};
 
 use std::fmt;
 use std::io::Read;

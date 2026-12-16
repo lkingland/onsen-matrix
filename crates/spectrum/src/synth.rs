@@ -20,6 +20,43 @@ pub enum Synth {
     Pulse,
 }
 
+impl Synth {
+    /// The names a synthetic sound goes by, for a message.
+    pub const NAMES: &'static str = "tone=HZ, sweep, pink, pulse or silence";
+}
+
+/// A name that is no synthetic sound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownSynth(pub String);
+
+impl std::fmt::Display for UnknownSynth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} is not {}", self.0, Synth::NAMES)
+    }
+}
+
+impl std::error::Error for UnknownSynth {}
+
+impl std::str::FromStr for Synth {
+    type Err = UnknownSynth;
+
+    /// A synthetic sound by its name: `tone=HZ`, `sweep`, `pink`, `pulse`
+    /// or `silence`.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "sweep" => Ok(Synth::Sweep),
+            "pink" => Ok(Synth::Pink),
+            "pulse" => Ok(Synth::Pulse),
+            "silence" => Ok(Synth::Silence),
+            _ => name
+                .strip_prefix("tone=")
+                .and_then(|hz| hz.parse().ok())
+                .map(Synth::Tone)
+                .ok_or_else(|| UnknownSynth(name.into())),
+        }
+    }
+}
+
 /// A pulse's sound and its silence, in seconds.
 const PULSE_ON: f32 = 6.0;
 const PULSE_OFF: f32 = 4.0;

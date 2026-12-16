@@ -1,7 +1,7 @@
 //! Prints the bars thirty times a second, on one line: the library against
 //! the real sound, or a synthetic one, with no display.
 //!
-//! spectrum-dump [--synth sweep|pink|silence|tone=HZ] [--bands N]
+//! spectrum-dump [--synth tone=HZ|sweep|pink|pulse|silence] [--bands N]
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,10 @@ use spectrum::{Analyzer, Frame, Settings, Source, Synth};
 const BARS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 fn usage() -> ! {
-    eprintln!("usage: spectrum-dump [--synth sweep|pink|silence|tone=HZ] [--bands N]");
+    eprintln!(
+        "usage: spectrum-dump [--synth NAME] [--bands N]\n  NAME: {}",
+        Synth::NAMES
+    );
     std::process::exit(2);
 }
 
@@ -21,16 +24,11 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--synth" => {
-                source = Source::Synth(match args.next().as_deref() {
-                    Some("sweep") => Synth::Sweep,
-                    Some("pink") => Synth::Pink,
-                    Some("silence") => Synth::Silence,
-                    Some(t) => match t.strip_prefix("tone=").and_then(|hz| hz.parse().ok()) {
-                        Some(hz) => Synth::Tone(hz),
-                        None => usage(),
-                    },
-                    None => usage(),
-                })
+                source = Source::Synth(
+                    args.next()
+                        .and_then(|name| name.parse().ok())
+                        .unwrap_or_else(|| usage()),
+                )
             }
             "--bands" => {
                 settings.bands = args

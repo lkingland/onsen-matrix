@@ -122,6 +122,23 @@ fn silence_through_the_worker_shows_nothing() {
 }
 
 #[test]
+fn the_test_sounds_are_named_as_the_docs_say() {
+    use crate::Synth;
+    assert_eq!("tone=1000".parse::<Synth>().ok(), Some(Synth::Tone(1000.0)));
+    assert_eq!("sweep".parse::<Synth>().ok(), Some(Synth::Sweep));
+    assert_eq!("pink".parse::<Synth>().ok(), Some(Synth::Pink));
+    assert_eq!("silence".parse::<Synth>().ok(), Some(Synth::Silence));
+    assert_eq!("pulse".parse::<Synth>().ok(), Some(Synth::Pulse));
+    for wrong in ["", "tone=", "tone=loud", "Pink", "1000"] {
+        let e = wrong.parse::<Synth>().unwrap_err().to_string();
+        assert!(e.contains(Synth::NAMES), "{wrong:?}: {e}");
+    }
+    for name in ["sweep", "pink", "pulse", "silence", "tone=HZ"] {
+        assert!(Synth::NAMES.contains(name), "{name} is listed");
+    }
+}
+
+#[test]
 fn a_pulse_is_pink_noise_then_silence_by_turns() {
     let mut g = crate::synth::Generator::new(crate::Synth::Pulse);
     let mut out = Vec::new();

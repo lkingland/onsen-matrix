@@ -67,6 +67,14 @@ constant and falls with 180 ms; a peak jumps to any level above it, holds
 meets the level; the presence comes in over half a second of sound and goes
 out over two of silence. The motion is the same at any frame rate.
 
+A read also says which peaks landed since the last (`Frame::hits`: a peak
+that was carried up and that the level has turned down from, at the height
+it was thrown to, at most once a hold and none below 0.1 high), and
+whether there is sound now (`Frame::sound`: listening, and the latest
+analysis passed the gate), whose fall is the moment the music stops. A
+capture child that exits leaves bands of nothing behind it, not what it
+last heard.
+
 The cost is small: two FFTs every 10 ms.
 
 Dependencies: `rustfft`, `libc` (the death signal, polling the pipe), `log`.
@@ -86,8 +94,11 @@ for (level, peak) in frame.levels.iter().zip(&frame.peaks) { /* draw */ }
 analyzer.listen(false); // stops the child
 ```
 
-`Source::Synth` makes a tone, a sweep, pink noise or silence in real time, in
-place of the capture: for working on a picture with no music.
+`Source::Synth` makes a tone, a sweep, pink noise, a pulse (six seconds of
+pink noise, four of silence: the music stopping and starting) or silence in
+real time, in place of the capture: for working on a picture with no music.
+A `Synth` parses from its name (`"tone=1000".parse()`), and `Synth::NAMES`
+lists them.
 `Source::Reader` reads `pw-record`'s format from anything that reads, as fast
 as it comes.
 
@@ -99,4 +110,4 @@ cargo run -p spectrum --bin spectrum-dump -- --synth sweep --bands 48
 ```
 
 prints the bars on one line thirty times a second, from the speakers or from
-`--synth sweep|pink|silence|tone=HZ`.
+`--synth NAME`, any of `Synth::NAMES`.

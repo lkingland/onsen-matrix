@@ -147,34 +147,27 @@ fn pack(levels: &[f32], peaks: &[f32], drops: &[f32], let_go: &[f32], out: &mut 
 }
 
 /// Starts the analyzer: the capture, or the synthetic sound named by
-/// `ONSEN_MATRIX_SPECTRUM` (`tone=HZ`, `sweep`, `pink`, `silence`). Failure
-/// is a warning and no spectrum.
+/// `ONSEN_MATRIX_SPECTRUM` (any of `Synth::NAMES`). Failure is a warning
+/// and no spectrum.
 fn start(mut commands: Commands, cfg: Res<Config>) {
     if !cfg.spectrum.show {
         return;
     }
-    let synth = std::env::var("ONSEN_MATRIX_SPECTRUM").ok().and_then(|v| {
-        let synth = parse_synth(&v);
-        if synth.is_none() {
-            warn!("spectrum: ONSEN_MATRIX_SPECTRUM={v:?} is not tone=HZ, sweep, pink, pulse or silence; showing the speakers");
+    let synth = std::env::var("ONSEN_MATRIX_SPECTRUM").ok().and_then(|v| match v.parse::<Synth>() {
+        Ok(synth) => {
+            info!("spectrum: showing a synthetic sound, ONSEN_MATRIX_SPECTRUM={v}");
+            Some(synth)
         }
-        synth
+        Err(e) => {
+            warn!("spectrum: ONSEN_MATRIX_SPECTRUM={e}; showing the speakers");
+            None
+        }
     });
     let source = synth.map_or(Source::Capture, Source::Synth);
     let settings = Settings { bands: BANDS, tilt: cfg.spectrum.tilt, range: cfg.spectrum.range };
     match Analyzer::start(settings, source) {
         Ok(analyzer) => commands.insert_resource(Listener { analyzer, frame: Frame::default(), linger: Linger::default(), synthetic: synth.is_some() }),
         Err(e) => warn!("spectrum: none shown: {e}"),
-    }
-}
-
-fn parse_synth(v: &str) -> Option<Synth> {
-    match v {
-        "sweep" => Some(Synth::Sweep),
-        "pink" => Some(Synth::Pink),
-        "silence" => Some(Synth::Silence),
-        "pulse" => Some(Synth::Pulse),
-        _ => v.strip_prefix("tone=").and_then(|hz| hz.parse().ok()).map(Synth::Tone),
     }
 }
 
@@ -820,18 +813,6 @@ mod tests {
         d.write(0.0, Fall { speed: 2.0, fade: 1.0, weight: 0.0, loud: 0.0 }, &mut out);
         assert_eq!(out.len(), 4 * SLOTS * STRIDE);
         assert!(out.iter().all(|&v| v == 0.0));
-    }
-
-    #[test]
-    fn the_test_sounds_are_named_as_the_docs_say() {
-        assert_eq!(parse_synth("tone=1000"), Some(Synth::Tone(1000.0)));
-        assert_eq!(parse_synth("sweep"), Some(Synth::Sweep));
-        assert_eq!(parse_synth("pink"), Some(Synth::Pink));
-        assert_eq!(parse_synth("silence"), Some(Synth::Silence));
-        assert_eq!(parse_synth("pulse"), Some(Synth::Pulse));
-        for wrong in ["", "tone=", "tone=loud", "Pink", "1000"] {
-            assert_eq!(parse_synth(wrong), None, "{wrong:?}");
-        }
     }
 
     #[test]
