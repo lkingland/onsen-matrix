@@ -102,6 +102,48 @@ fn a_tone_read_through_the_worker_lights_its_band() {
 }
 
 #[test]
+fn a_held_note_through_the_worker_leaves_no_drops() {
+    // Through the real analysis, in real time, a steady tone wobbles a
+    // little from hop to hop; a peak must not land on every wobble, or a
+    // held note rains.
+    let notes: Vec<_> = [80.0, 1000.0]
+        .into_iter()
+        .map(|hz| {
+            let a = Analyzer::start(Settings::default(), Source::Synth(crate::Synth::Tone(hz)))
+                .unwrap();
+            a.listen(true);
+            (hz, a)
+        })
+        .collect();
+    let start = Instant::now();
+    let mut frames: Vec<_> = notes.iter().map(|_| Frame::default()).collect();
+    let mut hits = vec![0; notes.len()];
+    let mut moved = vec![0u64; notes.len()];
+    let mut notes = notes;
+    while start.elapsed() < Duration::from_millis(3500) {
+        let now = start.elapsed().as_secs_f32();
+        for (i, (_, a)) in notes.iter_mut().enumerate() {
+            let before = frames[i].levels.clone();
+            a.read(now, &mut frames[i]);
+            // Once the note has settled.
+            if now > 1.0 {
+                hits[i] += frames[i].hits.iter().filter(|&&h| h > 0.0).count();
+                moved[i] += u64::from(before != frames[i].levels);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    for (i, (hz, _)) in notes.iter().enumerate() {
+        assert!(
+            moved[i] > 50,
+            "{hz} Hz: the levels moved as the analysis did ({})",
+            moved[i]
+        );
+        assert_eq!(hits[i], 0, "{hz} Hz");
+    }
+}
+
+#[test]
 fn silence_through_the_worker_shows_nothing() {
     let silence = encode(std::iter::repeat_n((0.0, 0.0), RATE as usize));
     let analyzer = Analyzer::start(

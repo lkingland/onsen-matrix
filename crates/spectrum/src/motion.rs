@@ -18,6 +18,10 @@ pub const PEAK_G: f32 = 2.5;
 /// begins. Below this level it does not count, and a band lands at most
 /// once every [`PEAK_HOLD`], so a wobbling top is one landing, not a stream.
 pub const MIN_HIT: f32 = 0.1;
+/// And it lands only if the level climbed to it at least this far from the
+/// lowest it had been since the band last landed: a held note wobbles a
+/// little from hop to hop, and its wobble must not land, only its onset.
+pub const MIN_RISE: f32 = 0.05;
 /// Presence comes in over this many seconds while there is sound,
 const FADE_IN: f32 = 0.5;
 /// and goes out over this many once there is none.
@@ -35,6 +39,8 @@ pub struct Motion {
     carrying: Vec<bool>,
     /// When each band last landed.
     landed: Vec<f32>,
+    /// The lowest each band's level has been since it last landed.
+    valley: Vec<f32>,
     /// The height of each peak that landed in the last update, else 0.
     hits: Vec<f32>,
     presence: f32,
@@ -58,6 +64,7 @@ impl Motion {
             self.tops = vec![(0.0, now); count];
             self.carrying = vec![false; count];
             self.landed = vec![f32::MIN; count];
+            self.valley = vec![0.0; count];
             self.hits = vec![0.0; count];
         }
         self.hits.fill(0.0);
@@ -72,6 +79,7 @@ impl Motion {
             self.peaks.fill(0.0);
             self.tops.fill((0.0, now));
             self.carrying.fill(false);
+            self.valley.fill(0.0);
             return;
         }
         for (i, &target) in raw.iter().enumerate() {
@@ -79,6 +87,7 @@ impl Motion {
                 (&mut self.levels[i], &mut self.peaks[i], &mut self.tops[i]);
             let tau = if target > *level { ATTACK } else { RELEASE };
             *level += (target - *level) * (1.0 - (-dt / tau).exp());
+            self.valley[i] = self.valley[i].min(*level);
 
             // The peak: where it was thrown, held, then falling as a body does.
             let (top, at) = *thrown;
@@ -96,9 +105,14 @@ impl Motion {
             } else {
                 // The level has turned down from the peak it carried: the
                 // peak lands where it was thrown.
-                if self.carrying[i] && top >= MIN_HIT && now - self.landed[i] >= PEAK_HOLD {
+                if self.carrying[i]
+                    && top >= MIN_HIT
+                    && top - self.valley[i] >= MIN_RISE
+                    && now - self.landed[i] >= PEAK_HOLD
+                {
                     self.hits[i] = top;
                     self.landed[i] = now;
+                    self.valley[i] = *level;
                 }
                 self.carrying[i] = false;
                 *peak = fallen;
