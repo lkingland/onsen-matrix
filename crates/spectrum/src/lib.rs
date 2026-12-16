@@ -375,12 +375,16 @@ fn work(settings: Settings, input: Input, rx: Receiver<Control>, latest: Arc<Mut
     }
 }
 
-/// Says which child is up and how many have been, when that changes.
+/// Says which child is up and how many have been; and with none, leaves
+/// bands of nothing, so what the last one heard does not stand as sound
+/// until the next one starts.
 fn publish(capture: &Capture, latest: &Mutex<Latest>) {
-    let (child, starts) = (capture.pid(), capture.starts);
+    let child = capture.pid();
     let mut l = lock(latest);
-    if (l.child, l.starts) != (child, starts) {
-        (l.child, l.starts) = (child, starts);
+    (l.child, l.starts) = (child, capture.starts);
+    if child.is_none() && l.raw.signal {
+        l.raw.levels.fill(0.0);
+        l.raw.signal = false;
     }
 }
 

@@ -295,6 +295,33 @@ fn a_child_that_dies_mid_frame_leaves_the_next_one_aligned() {
 }
 
 #[test]
+fn when_the_child_exits_the_bands_go_quiet_not_frozen() {
+    // A second of a tone, then the child is gone and the next is seconds
+    // away: what it last heard must not stand as sound.
+    let file = scratch("exit-tone").join("tone.raw");
+    std::fs::write(&file, tone_bytes(1000.0, 1.0)).unwrap();
+    let analyzer = on_command(stand_in(&format!("cat '{}'", file.display()), 5000, 5000));
+    analyzer.listen(true);
+    let mut analyzer = analyzer;
+    let mut frame = Frame::default();
+    let (mut t, mut heard) = (0.0, false);
+    let quiet = within(4.0, || {
+        t += 1.0 / 60.0;
+        analyzer.read(t, &mut frame);
+        heard |= frame.sound;
+        heard && analyzer.child().is_none() && !frame.sound
+    });
+    assert!(heard, "the tone was heard");
+    assert!(quiet, "and once the child was gone, no sound");
+    for _ in 0..60 {
+        t += 1.0 / 60.0;
+        analyzer.read(t, &mut frame);
+    }
+    assert!(frame.levels.iter().all(|&l| l < 0.05), "the levels fall");
+    assert!(frame.presence < 1.0, "and the presence goes out");
+}
+
+#[test]
 fn a_missing_program_is_tried_once_for_the_run() {
     let mut capture = Capture::new(Spawn {
         program: "spectrum-test-no-such-program".into(),
