@@ -357,9 +357,13 @@ fn a_child_that_dies_mid_frame_leaves_the_next_one_aligned() {
 fn when_the_child_exits_the_bands_go_quiet_not_frozen() {
     // A second of a tone, then the child is gone and the next is seconds
     // away: what it last heard must not stand as sound.
-    let file = scratch("exit-tone").join("tone.raw");
+    // It lingers a moment after its tone, so a read lands while the tone
+    // stands however fast the analysis runs.
+    let dir = scratch("exit-tone");
+    let file = dir.join("tone.raw");
     std::fs::write(&file, tone_bytes(1000.0, 1.0)).unwrap();
-    let analyzer = on_command(stand_in(&format!("cat '{}'", file.display()), 5000, 5000));
+    let script = format!("cat '{}'; sleep 0.5", file.display());
+    let analyzer = on_command(stand_in(&script, 5000, 5000));
     analyzer.listen(true);
     let mut analyzer = analyzer;
     let mut frame = Frame::default();
@@ -378,6 +382,7 @@ fn when_the_child_exits_the_bands_go_quiet_not_frozen() {
     }
     assert!(frame.levels.iter().all(|&l| l < 0.05), "the levels fall");
     assert!(frame.presence < 1.0, "and the presence goes out");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
