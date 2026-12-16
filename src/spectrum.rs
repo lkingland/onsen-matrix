@@ -242,6 +242,12 @@ struct Fall {
 /// height, opacity, seed, brightness, speed, the row it started from, and
 /// two spare.
 pub const STRIDE: usize = 8;
+/// Characters between where one band's column starts reading the text and
+/// the next's, so each reads its own passage.
+const PASSAGE: u32 = 997;
+/// Where a column's place in the text wraps: below f32's exact integers,
+/// and a seam in the reading once in many hours.
+const TEXT_WRAP: u32 = 1 << 24;
 /// Drops a band can have falling at once; a busy band reuses its oldest.
 pub const SLOTS: usize = 6;
 /// A drop fainter than this is gone.
@@ -256,8 +262,9 @@ struct Drops {
     drops: Vec<Drop>,
     /// The slot each band fills next.
     next: Vec<usize>,
-    /// Drops made, for each one's character.
-    made: u32,
+    /// Where each band's column is in the text: the next drop reads on
+    /// from here, a character for each row it falls through.
+    read: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -267,13 +274,14 @@ struct Drop {
     /// The height its peak landed at, 0 to 1.
     height: f32,
     born: f32,
-    seed: u32,
+    /// Where in the text it starts reading.
+    at: u32,
     live: bool,
 }
 
 impl Drops {
     fn new(bands: usize) -> Self {
-        Self { drops: vec![Drop::default(); bands * SLOTS], next: vec![0; bands], made: 0 }
+        Self { drops: vec![Drop::default(); bands * SLOTS], next: vec![0; bands], read: (0..bands as u32).map(|b| b * PASSAGE).collect() }
     }
 
     /// Starts a drop for every band whose peak landed (`hits`, a height 0
@@ -285,13 +293,15 @@ impl Drops {
             }
             let slot = self.next[b];
             self.next[b] = (slot + 1) % SLOTS;
-            self.made = self.made.wrapping_add(1);
-            self.drops[b * SLOTS + slot] = Drop { top: (h * rows).floor().min(rows - 1.0), height: h.min(1.0), born: now, seed: self.made, live: true };
+            let top = (h * rows).floor().min(rows - 1.0);
+            let at = self.read[b];
+            self.read[b] = (at + top as u32 + 1) % TEXT_WRAP;
+            self.drops[b * SLOTS + slot] = Drop { top, height: h.min(1.0), born: now, at, live: true };
         }
     }
 
     /// Every slot as the shader reads it, band by band, STRIDE floats: the
-    /// drop's height in rows, its opacity, its character's seed, its
+    /// drop's height in rows, its opacity, where it starts in the text, its
     /// brightness, its speed in rows a second, the row it started from
     /// (for the trail it leaves), its whiteness, and a spare; zeros for an
     /// empty slot.
@@ -307,7 +317,7 @@ impl Drops {
             if d.live && alpha >= CUTOFF && y > -1.0 {
                 let loud = fall.loud.clamp(0.0, 1.0);
                 let bright = k.sqrt().recip() * (1.0 + loud * (2.0 * d.height - 1.0));
-                out.extend_from_slice(&[y, alpha, (d.seed % 65_536) as f32, bright, speed, d.top, loud * d.height, 0.0]);
+                out.extend_from_slice(&[y, alpha, d.at as f32, bright, speed, d.top, loud * d.height, 0.0]);
             } else {
                 out.extend_from_slice(&[0.0; STRIDE]);
             }
@@ -435,6 +445,25 @@ mod tests {
         d.write(0.0, Fall { loud: 0.0, ..fall }, &mut out);
         assert_eq!((out[SLOTS * STRIDE + 3], out[SLOTS * STRIDE + 6]), (1.0, 0.0));
         assert_eq!((out[2 * SLOTS * STRIDE + 3], out[2 * SLOTS * STRIDE + 6]), (1.0, 0.0));
+    }
+
+    #[test]
+    fn a_column_reads_on_through_the_text_drop_after_drop() {
+        let mut d = Drops::new(4);
+        let fall = Fall { speed: 2.0, fade: 1.0, weight: 0.0, loud: 0.0 };
+        let mut out = Vec::new();
+        d.update(0.0, &hit(1, 0.5), 12.0);
+        d.write(0.0, fall, &mut out);
+        let first = out[SLOTS * STRIDE + 2];
+        // It starts from row 6, so it reads seven characters on its way
+        // down, and the next drop in the column takes up the text after them.
+        d.update(1.0, &hit(1, 0.25), 12.0);
+        d.write(1.0, fall, &mut out);
+        assert_eq!(out[SLOTS * STRIDE + STRIDE + 2], first + 7.0);
+        // Each column reads its own passage.
+        d.update(2.0, &hit(2, 0.5), 12.0);
+        d.write(2.0, fall, &mut out);
+        assert_ne!(out[2 * SLOTS * STRIDE + 2], first);
     }
 
     #[test]

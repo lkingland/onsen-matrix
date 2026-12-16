@@ -212,7 +212,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   // glow. They fade toward the bottom as the bars do.
   let last = f32(params.bands - 1u);
   let drops = 2u * params.bands;
-  let tick = u32(floor(globals.time / params.tick));
   for (var b = u32(ceil(lo * last)); b < params.bands && f32(b) < hi * last; b++) {
     for (var k = 0u; k < params.slots; k++) {
       let at = drops + (b * params.slots + k) * STRIDE;
@@ -221,22 +220,25 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         continue;
       }
       let y = frame[at];
-      let dseed = hash(u32(frame[at + 2u]));
+      // It reads the text as it falls: the character at its start where it
+      // started, and the next one in each row it reaches.
+      let start = frame[at + 5u];
+      let reads = u32(frame[at + 2u]);
       let gain = DROP * frame[at + 3u] * opacity;
       let into = up - y;
       if (into >= 0.0 && into < 1.0) {
         let low = pow(BOTTOM, 1.0 - clamp(y / max(top_row, 1.0), 0.0, 1.0));
-        col += lone(text[(dseed + tick) % n], vec2<f32>(uv.x, 1.0 - into), px, min(DROP_WHITE * opacity * opacity + frame[at + 6u] * opacity, 1.0)) * gain * low;
+        col += lone(text[(reads + u32(max(start - y, 0.0))) % n], vec2<f32>(uv.x, 1.0 - into), px, min(DROP_WHITE * opacity * opacity + frame[at + 6u] * opacity, 1.0)) * gain * low;
       }
       // Its trail, as a raindrop's: a character in each row it has passed
       // (up to TRAIL of them, none above where it started), set where it
       // was when the drop was there and fading in place from then.
       let speed = frame[at + 4u];
       let ago = row - y;
-      if (speed > 0.0 && row <= frame[at + 5u] && ago >= 1.0 && ago <= f32(TRAIL)) {
+      if (speed > 0.0 && row <= start && ago >= 1.0 && ago <= f32(TRAIL)) {
         let since = ago / speed;
         let low = pow(BOTTOM, 1.0 - clamp(row / max(top_row, 1.0), 0.0, 1.0));
-        let ghost = text[(dseed + u32(row) * 7u + tick) % n];
+        let ghost = text[(reads + u32(start - row)) % n];
         col += lone(ghost, uv, px, 0.0) * gain * TRAIL_BRIGHT * exp(-since / TRAIL_FADE) * low;
       }
     }
