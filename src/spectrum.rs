@@ -57,6 +57,7 @@ pub struct SpectrumParams {
     pub tick: f32,    // seconds between characters
     pub bands: u32,   // levels in the frame, then as many peaks
     pub mirror: u32,  // 0 rise, 1 mirror
+    pub slots: u32,   // drops a band, after the peaks in the frame
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -106,7 +107,13 @@ struct Band {
     material: Handle<SpectrumMaterial>,
     buffer: Handle<ShaderBuffer>,
     data: Vec<f32>,
+    drops: Drops,
+    written: Vec<f32>,
 }
+
+/// The frame buffer's length: the levels, the peaks, then four floats for
+/// each drop slot.
+const FRAME: usize = 2 * BANDS + BANDS * SLOTS * 4;
 
 /// Starts the analyzer: the capture, or the synthetic sound named by
 /// `ONSEN_MATRIX_SPECTRUM` (`tone=HZ`, `sweep`, `pink`, `silence`). Failure
@@ -146,7 +153,7 @@ fn spawn_band(mut commands: Commands, cfg: Res<Config>, canvas: Option<Res<Canva
     let (Some(canvas), Some(rain)) = (canvas, rain) else { return };
     let Some(size) = images.get(&canvas.0).map(|i| i.size()) else { return };
     let geometry = Geometry::new(size, cfg.spectrum.width, cfg.spectrum.height, cfg.spectrum.rows);
-    let data = vec![0.0f32; 2 * BANDS];
+    let data = vec![0.0f32; FRAME];
     let buffer = buffers.add(ShaderBuffer::new(data.clone(), RenderAssetUsages::RENDER_WORLD));
     let params = SpectrumParams {
         rect: geometry.rect,
@@ -156,11 +163,12 @@ fn spawn_band(mut commands: Commands, cfg: Res<Config>, canvas: Option<Res<Canva
         tick: cfg.glyph.tick,
         bands: BANDS as u32,
         mirror: u32::from(cfg.spectrum.layout == Layout::Mirror),
+        slots: SLOTS as u32,
         ..default()
     };
     let material = materials.add(SpectrumMaterial { atlas: rain.atlas.clone(), frame: buffer.clone(), text: rain.text_buffer.clone(), params });
     commands.spawn((Mesh3d(meshes.add(quad())), MeshMaterial3d(material.clone()), Transform::default(), NoFrustumCulling));
-    commands.insert_resource(Band { material, buffer, data });
+    commands.insert_resource(Band { material, buffer, data, drops: Drops::new(BANDS), written: Vec::new() });
 }
 
 /// Once a frame: listen or not, read the bands, and send them and the look
@@ -178,6 +186,14 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
     band.data.extend_from_slice(&frame.levels);
     band.data.extend_from_slice(&frame.peaks);
     band.data.resize(2 * BANDS, 0.0);
+    // The drops the landing peaks leave; none with `fall = 0`.
+    let s = &cfg.spectrum;
+    if s.fall > 0.0 {
+        band.drops.update(now, &frame.hits, s.rows.max(1) as f32);
+    }
+    band.drops.write(now, s.fall, s.fade, &mut band.written);
+    band.data.extend_from_slice(&band.written);
+    band.data.resize(FRAME, 0.0);
     if let Some(mut buffer) = buffers.get_mut(&band.buffer) {
         buffer.clear();
         buffer.extend_from_slice(&band.data);
@@ -202,6 +218,70 @@ pub fn slide(now: f32, drift: f32, period: f32) -> f32 {
         return 0.0;
     }
     drift * (std::f32::consts::TAU * now / period).sin()
+}
+
+/// Drops a band can have falling at once; a busy band reuses its oldest.
+pub const SLOTS: usize = 6;
+/// A drop fainter than this is gone.
+const CUTOFF: f32 = 0.02;
+
+/// The characters the peaks leave as they land: each falls from the row its
+/// peak landed in, and fades, as the rain's glyphs do. Kept in a ring of
+/// `SLOTS` a band. Its height and opacity are worked out here each frame
+/// and handed to the shader, so the shader needs no clock of this side's.
+#[derive(Debug, Clone)]
+struct Drops {
+    drops: Vec<Drop>,
+    /// The slot each band fills next.
+    next: Vec<usize>,
+    /// Drops made, for each one's character.
+    made: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Drop {
+    /// The row it starts from, counted up from the bottom.
+    top: f32,
+    born: f32,
+    seed: u32,
+    live: bool,
+}
+
+impl Drops {
+    fn new(bands: usize) -> Self {
+        Self { drops: vec![Drop::default(); bands * SLOTS], next: vec![0; bands], made: 0 }
+    }
+
+    /// Starts a drop for every band whose peak landed (`hits`, a height 0
+    /// to 1 or 0), in the row of a band `rows` cells tall the peak was in.
+    fn update(&mut self, now: f32, hits: &[f32], rows: f32) {
+        for (b, &h) in hits.iter().enumerate().take(self.next.len()) {
+            if h <= 0.0 {
+                continue;
+            }
+            let slot = self.next[b];
+            self.next[b] = (slot + 1) % SLOTS;
+            self.made = self.made.wrapping_add(1);
+            self.drops[b * SLOTS + slot] = Drop { top: (h * rows).floor().min(rows - 1.0), born: now, seed: self.made, live: true };
+        }
+    }
+
+    /// Every slot as the shader reads it, band by band: the drop's height
+    /// in rows, its opacity, its character's seed and a spare; zeros for an
+    /// empty slot. Falling `fall` rows a second and fading with the time
+    /// constant `fade`.
+    fn write(&self, now: f32, fall: f32, fade: f32, out: &mut Vec<f32>) {
+        out.clear();
+        for d in &self.drops {
+            let age = now - d.born;
+            let (y, alpha) = (d.top - fall * age, if fade > 0.0 { (-age / fade).exp() } else { 0.0 });
+            if d.live && alpha >= CUTOFF && y > -1.0 {
+                out.extend_from_slice(&[y, alpha, (d.seed % 65_536) as f32, 0.0]);
+            } else {
+                out.extend_from_slice(&[0.0; 4]);
+            }
+        }
+    }
 }
 
 /// Whether to capture: while something plays, and `LINGER` seconds after;
@@ -259,6 +339,72 @@ fn quad() -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The slot of band `b` holding a drop, if any, as (height, opacity).
+    fn shown(drops: &Drops, now: f32, fall: f32, fade: f32, b: usize) -> Vec<(f32, f32)> {
+        let mut out = Vec::new();
+        drops.write(now, fall, fade, &mut out);
+        out[b * SLOTS * 4..(b + 1) * SLOTS * 4].chunks(4).filter(|d| d[1] > 0.0).map(|d| (d[0], d[1])).collect()
+    }
+
+    fn hit(b: usize, height: f32) -> Vec<f32> {
+        let mut hits = vec![0.0; 4];
+        hits[b] = height;
+        hits
+    }
+
+    #[test]
+    fn a_landed_peak_drops_a_character_that_falls_and_fades() {
+        let mut d = Drops::new(4);
+        d.update(1.0, &hit(2, 0.5), 12.0);
+        assert_eq!(shown(&d, 1.0, 2.0, 1.0, 2), vec![(6.0, 1.0)], "from the cap's row, at full");
+        let later = shown(&d, 2.0, 2.0, 1.0, 2);
+        assert_eq!(later.len(), 1);
+        assert!((later[0].0 - 4.0).abs() < 1e-5, "two rows a second: {later:?}");
+        assert!((later[0].1 - (-1.0f32).exp()).abs() < 1e-5, "fading with the time constant: {later:?}");
+        assert_eq!(shown(&d, 2.0, 2.0, 1.0, 1), vec![], "in its own band only");
+    }
+
+    #[test]
+    fn a_drop_is_gone_once_faded_or_below_the_band() {
+        let mut d = Drops::new(4);
+        d.update(0.0, &hit(0, 0.5), 12.0);
+        assert_eq!(shown(&d, 10.0, 0.1, 1.0, 0), vec![], "faded out");
+        assert_eq!(shown(&d, 4.0, 2.0, 100.0, 0), vec![], "fallen past the bottom");
+        let mut out = Vec::new();
+        d.write(10.0, 0.1, 1.0, &mut out);
+        assert!(out.iter().all(|&v| v == 0.0), "and its slot is empty for the shader");
+    }
+
+    #[test]
+    fn a_full_height_drop_starts_in_the_top_row() {
+        let mut d = Drops::new(4);
+        d.update(0.0, &hit(3, 1.0), 12.0);
+        assert_eq!(shown(&d, 0.0, 2.0, 1.0, 3), vec![(11.0, 1.0)]);
+    }
+
+    #[test]
+    fn a_busy_band_reuses_its_oldest_slot() {
+        let mut d = Drops::new(1);
+        for k in 0..=SLOTS {
+            d.update(k as f32 * 0.01, &[0.1 + 0.1 * k as f32], 10.0);
+        }
+        let now = SLOTS as f32 * 0.01;
+        let mut tops: Vec<f32> = shown(&d, now, 0.0, 100.0, 0).iter().map(|s| s.0).collect();
+        tops.sort_by(f32::total_cmp);
+        assert_eq!(tops.len(), SLOTS);
+        assert_eq!(tops[0], 2.0, "the first, from row 1, is gone: {tops:?}");
+    }
+
+    #[test]
+    fn with_no_hits_there_are_no_drops() {
+        let mut d = Drops::new(4);
+        d.update(0.0, &[0.0; 4], 12.0);
+        let mut out = Vec::new();
+        d.write(0.0, 2.0, 1.0, &mut out);
+        assert_eq!(out.len(), 4 * SLOTS * 4);
+        assert!(out.iter().all(|&v| v == 0.0));
+    }
 
     #[test]
     fn the_test_sounds_are_named_as_the_docs_say() {

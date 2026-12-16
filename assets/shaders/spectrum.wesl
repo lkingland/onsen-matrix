@@ -26,6 +26,7 @@ struct Params {
   tick: f32,        // seconds between characters, as the rain's fading glyphs
   bands: u32,       // levels in the frame, then as many peaks
   mirror: u32,      // 0 rise (low on the left), 1 mirror (low in the centre)
+  slots: u32,       // drops a band, after the peaks: height, opacity, seed, spare
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> frame: array<f32>;
@@ -45,6 +46,9 @@ const CAP_WHITE: f32 = 0.6;
 const EDGE: f32 = 4.0;           // columns over which the band's ends fade out
 const EDGE_LOW: f32 = 0.05;      // the opacity of the outermost whole column, about 15% on screen
 const TOP_SOFT: f32 = 0.6;       // cells over which the band's top fades in
+const DROP: f32 = 0.9;           // a fresh drop's brightness; overlapping ones add
+const DROP_WHITE: f32 = 0.35;    // and how white, going green as it fades
+const DROP_SOFT: f32 = 0.15;     // the fraction of its cell over which a drop's light tapers to its edges
 
 struct Vertex {
   @location(0) position: vec3<f32>,
@@ -157,21 +161,51 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     bright = CAP;
     white = CAP_WHITE;
   }
-  if (bright <= 0.0) {
-    discard;
-  }
 
   // The character: each column reads the text upward from a place of its
   // own, and reads on every tick, as a fading glyph does.
   let n = arrayLength(&text);
-  let seed = hash(u32(column + 100000));
-  let phase = f32(hash(seed) % 1000u) / 1000.0 * params.tick;
-  let step = u32(floor((globals.time + phase) / params.tick));
-  let code = text[(seed + u32(row) + step) % n];
+  var col = vec3<f32>(0.0);
+  if (bright > 0.0) {
+    let seed = hash(u32(column + 100000));
+    let phase = f32(hash(seed) % 1000u) / 1000.0 * params.tick;
+    let step = u32(floor((globals.time + phase) / params.tick));
+    let code = text[(seed + u32(row) + step) % n];
+    col = tube(code, uv, px, globals.time);
+    col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), white) * bright;
+  }
 
-  var col = tube(code, uv, px, globals.time);
-  col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), white);
-
+  // The drops: the characters the peaks leave as they land, falling and
+  // fading. Each is drawn in the column whose span holds its band's
+  // centre, at its own height, not on the rows, so they slide down through
+  // the bars and over each other; light adds, so where they cross they
+  // glow. They fade toward the bottom as the bars do.
+  let last = f32(params.bands - 1u);
+  let drops = 2u * params.bands;
+  for (var b = u32(ceil(lo * last)); b < params.bands && f32(b) < hi * last; b++) {
+    for (var k = 0u; k < params.slots; k++) {
+      let at = drops + (b * params.slots + k) * 4u;
+      let opacity = frame[at + 1u];
+      let into = up - frame[at];
+      if (opacity <= 0.0 || into < 0.0 || into >= 1.0) {
+        continue;
+      }
+      let dseed = u32(frame[at + 2u]);
+      let dcode = text[(hash(dseed) + u32(floor(globals.time / params.tick))) % n];
+      let duv = vec2<f32>(uv.x, 1.0 - into);
+      var d = tube(dcode, duv, px, globals.time);
+      // A drop is alone in its cell, so its glow must not end in the
+      // cell's square: it tapers to nothing at the edges.
+      let window = smoothstep(vec2<f32>(0.0), vec2<f32>(DROP_SOFT), duv) * smoothstep(vec2<f32>(0.0), vec2<f32>(DROP_SOFT), 1.0 - duv);
+      d *= window.x * window.y;
+      d = mix(d, vec3<f32>(max(max(d.r, d.g), d.b)), DROP_WHITE * opacity * opacity);
+      let low = pow(BOTTOM, 1.0 - clamp(frame[at] / max(top_row, 1.0), 0.0, 1.0));
+      col += d * DROP * opacity * low;
+    }
+  }
+  if (all(col <= vec3<f32>(0.0))) {
+    discard;
+  }
   // The band's ends fade out, a column at a time, so it blends into the
   // rain rather than ending in a ruled line: each column's opacity is set
   // by how far its centre is from the nearer end, full EDGE columns in and
@@ -186,5 +220,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   let top = smoothstep(0.0, TOP_SOFT * cell, px.y - params.rect.y);
 
   // Light, additive, alpha 0, as the rain's: nothing here hides anything.
-  return vec4<f32>(col * bright * edges * top * params.bright, 0.0);
+  return vec4<f32>(col * edges * top * params.bright, 0.0);
 }

@@ -111,6 +111,9 @@ pub struct Frame {
     pub levels: Vec<f32>,
     /// Each band's peak, at or above its level.
     pub peaks: Vec<f32>,
+    /// Each band's peak that landed since the last read (the level turned
+    /// down from it), at the height it was thrown to; 0 for the rest.
+    pub hits: Vec<f32>,
     /// How much to show it all, 0 to 1: in with the music, out with the
     /// silence.
     pub presence: f32,
@@ -234,6 +237,8 @@ impl Analyzer {
         frame.levels.extend_from_slice(self.motion.levels());
         frame.peaks.clear();
         frame.peaks.extend_from_slice(self.motion.peaks());
+        frame.hits.clear();
+        frame.hits.extend_from_slice(self.motion.hits());
         frame.presence = self.motion.presence();
     }
 

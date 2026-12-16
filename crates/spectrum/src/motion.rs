@@ -14,6 +14,10 @@ pub const RELEASE: f32 = 0.18;
 pub const PEAK_HOLD: f32 = 0.4;
 /// Then falls with this acceleration, in levels a second squared.
 pub const PEAK_G: f32 = 2.5;
+/// A peak lands when the level turns down from it: the moment its hold
+/// begins. Below this level it does not count, and a band lands at most
+/// once every [`PEAK_HOLD`], so a wobbling top is one landing, not a stream.
+pub const MIN_HIT: f32 = 0.1;
 /// Presence comes in over this many seconds while there is sound,
 const FADE_IN: f32 = 0.5;
 /// and goes out over this many once there is none.
@@ -26,6 +30,13 @@ pub struct Motion {
     peaks: Vec<f32>,
     /// Where each peak was thrown to, and when.
     tops: Vec<(f32, f32)>,
+    /// Whether the level was carrying its peak up, rising past it, at the
+    /// last update.
+    carrying: Vec<bool>,
+    /// When each band last landed.
+    landed: Vec<f32>,
+    /// The height of each peak that landed in the last update, else 0.
+    hits: Vec<f32>,
     presence: f32,
     last: Option<f32>,
 }
@@ -43,7 +54,11 @@ impl Motion {
             self.levels = vec![0.0; count];
             self.peaks = vec![0.0; count];
             self.tops = vec![(0.0, now); count];
+            self.carrying = vec![false; count];
+            self.landed = vec![f32::MIN; count];
+            self.hits = vec![0.0; count];
         }
+        self.hits.fill(0.0);
 
         let sound = signal && listening;
         let step = if sound { dt / FADE_IN } else { -dt / FADE_OUT };
@@ -53,14 +68,12 @@ impl Motion {
             self.levels.fill(0.0);
             self.peaks.fill(0.0);
             self.tops.fill((0.0, now));
+            self.carrying.fill(false);
             return;
         }
-        let bands = raw
-            .iter()
-            .zip(&mut self.levels)
-            .zip(&mut self.peaks)
-            .zip(&mut self.tops);
-        for (((&target, level), peak), thrown) in bands {
+        for (i, &target) in raw.iter().enumerate() {
+            let (level, peak, thrown) =
+                (&mut self.levels[i], &mut self.peaks[i], &mut self.tops[i]);
             let tau = if target > *level { ATTACK } else { RELEASE };
             *level += (target - *level) * (1.0 - (-dt / tau).exp());
 
@@ -69,9 +82,22 @@ impl Motion {
             let falling = (now - at - PEAK_HOLD).max(0.0);
             let fallen = top - 0.5 * PEAK_G * falling * falling;
             if *level >= fallen {
+                // Carrying it while rising past it, and still while resting
+                // at its top; a level below where the peak last stood has
+                // only met it falling, and throws nothing.
+                if *level != *peak {
+                    self.carrying[i] = *level > *peak;
+                }
                 *thrown = (*level, now);
                 *peak = *level;
             } else {
+                // The level has turned down from the peak it carried: the
+                // peak lands where it was thrown.
+                if self.carrying[i] && top >= MIN_HIT && now - self.landed[i] >= PEAK_HOLD {
+                    self.hits[i] = top;
+                    self.landed[i] = now;
+                }
+                self.carrying[i] = false;
                 *peak = fallen;
             }
         }
@@ -85,6 +111,12 @@ impl Motion {
     /// Each band's peak, at or above its level.
     pub fn peaks(&self) -> &[f32] {
         &self.peaks
+    }
+
+    /// Each band's peak that landed in the last update, at the height it
+    /// was thrown to; 0 for the bands that did not.
+    pub fn hits(&self) -> &[f32] {
+        &self.hits
     }
 
     /// How much of the picture to show, 0 to 1.
@@ -244,5 +276,80 @@ mod tests {
         assert_eq!(m.levels(), &[0.0, 0.0]);
         assert_eq!(m.peaks(), &[0.0, 0.0]);
         assert!(m.presence() < 1.0, "on its way out");
+    }
+
+    /// Runs `target(t)` through a motion at `rate` for `seconds`, and
+    /// returns every hit as (time, height).
+    fn hits_of(rate: f32, seconds: f32, target: impl Fn(f32) -> f32) -> Vec<(f32, f32)> {
+        let mut m = Motion::default();
+        let mut out = Vec::new();
+        for &t in &reads(rate, seconds) {
+            m.update(t, &[target(t)], true, true);
+            if m.hits()[0] > 0.0 {
+                out.push((t, m.hits()[0]));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_peak_that_lands_is_one_hit_at_its_height() {
+        for rate in RATES {
+            let hits = hits_of(rate, 1.5, |t| if t < 0.3 { 0.8 } else { 0.2 });
+            assert_eq!(hits.len(), 1, "at {rate}/s: {hits:?}");
+            let (at, height) = hits[0];
+            assert!(
+                (height - 0.8).abs() < 0.01,
+                "at its top: {height} at {rate}/s"
+            );
+            assert!(
+                (0.3..0.36).contains(&at),
+                "as the level turns down: {at} at {rate}/s"
+            );
+        }
+    }
+
+    #[test]
+    fn a_steady_tone_never_lands() {
+        for rate in RATES {
+            assert_eq!(hits_of(rate, 3.0, |_| 1.0), vec![], "at {rate}/s");
+        }
+    }
+
+    #[test]
+    fn a_wobbling_top_lands_at_most_once_a_hold() {
+        // Up and down a little every 10 ms, for two seconds.
+        let hits = hits_of(144.0, 2.0, |t| {
+            if (t * 100.0) as u32 % 2 == 0 {
+                0.8
+            } else {
+                0.7
+            }
+        });
+        assert!(!hits.is_empty());
+        for w in hits.windows(2) {
+            assert!(w[1].0 - w[0].0 >= PEAK_HOLD - 1e-4, "{hits:?}");
+        }
+    }
+
+    #[test]
+    fn a_low_peak_does_not_land() {
+        for rate in RATES {
+            let low = MIN_HIT * 0.8;
+            assert_eq!(
+                hits_of(rate, 1.0, |t| if t < 0.3 { low } else { 0.0 }),
+                vec![],
+                "at {rate}/s"
+            );
+        }
+    }
+
+    #[test]
+    fn with_no_capture_nothing_lands() {
+        let mut m = Motion::default();
+        m.update(0.0, &[0.8], true, true);
+        m.update(0.3, &[0.8], true, true);
+        m.update(0.31, &[0.0], true, false);
+        assert_eq!(m.hits(), &[0.0]);
     }
 }
