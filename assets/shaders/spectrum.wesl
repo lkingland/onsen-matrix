@@ -48,7 +48,7 @@ const EDGE_LOW: f32 = 0.05;      // the opacity of the outermost whole column, a
 const TOP_SOFT: f32 = 0.6;       // cells over which the band's top fades in
 const DROP: f32 = 0.9;           // a fresh drop's brightness; overlapping ones add
 const DROP_WHITE: f32 = 0.35;    // and how white, going green as it fades
-const DROP_SOFT: f32 = 0.15;     // the fraction of its cell over which a drop's light tapers to its edges
+const DROP_SOFT: f32 = 0.15;     // the fraction of a cell over which a lone character's light tapers to its edges
 
 struct Vertex {
   @location(0) position: vec3<f32>,
@@ -156,9 +156,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     bright = HEAD * min(level - head, 1.0);
     white = HEAD_WHITE;
   }
+  // The head and the cap are the brightest cells and often stand alone
+  // above their neighbours, so their glow must not end in the cell's
+  // square: it tapers at the edges a neighbour may not continue (the cap's
+  // four, the head's top and sides; the body goes on below a head).
+  let soft = smoothstep(vec2<f32>(0.0), vec2<f32>(DROP_SOFT), uv) * smoothstep(vec2<f32>(0.0), vec2<f32>(DROP_SOFT), 1.0 - uv);
+  if (row == head) {
+    bright *= soft.x * smoothstep(0.0, DROP_SOFT, uv.y);
+  }
   let cap = min(floor(peak), top_row);
   if (row == cap && cap > head && peak > 0.5) {
-    bright = CAP;
+    bright = CAP * soft.x * soft.y;
     white = CAP_WHITE;
   }
 

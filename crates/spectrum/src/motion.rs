@@ -320,7 +320,7 @@ mod tests {
     fn a_wobbling_top_lands_at_most_once_a_hold() {
         // Up and down a little every 10 ms, for two seconds.
         let hits = hits_of(144.0, 2.0, |t| {
-            if (t * 100.0) as u32 % 2 == 0 {
+            if ((t * 100.0) as u32).is_multiple_of(2) {
                 0.8
             } else {
                 0.7
