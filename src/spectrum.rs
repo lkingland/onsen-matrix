@@ -111,9 +111,9 @@ struct Band {
     written: Vec<f32>,
 }
 
-/// The frame buffer's length: the levels, the peaks, then four floats for
-/// each drop slot.
-const FRAME: usize = 2 * BANDS + BANDS * SLOTS * 4;
+/// The frame buffer's length: the levels, the peaks, then STRIDE floats
+/// for each drop slot.
+const FRAME: usize = 2 * BANDS + BANDS * SLOTS * STRIDE;
 
 /// Starts the analyzer: the capture, or the synthetic sound named by
 /// `ONSEN_MATRIX_SPECTRUM` (`tone=HZ`, `sweep`, `pink`, `silence`). Failure
@@ -233,6 +233,10 @@ struct Fall {
     weight: f32,
 }
 
+/// Floats a drop slot takes in the frame (spectrum.wesl reads the same):
+/// height, opacity, seed, brightness, speed, the row it started from, and
+/// two spare.
+pub const STRIDE: usize = 8;
 /// Drops a band can have falling at once; a busy band reuses its oldest.
 pub const SLOTS: usize = 6;
 /// A drop fainter than this is gone.
@@ -279,9 +283,10 @@ impl Drops {
         }
     }
 
-    /// Every slot as the shader reads it, band by band: the drop's height
-    /// in rows, its opacity, its character's seed and its brightness; zeros
-    /// for an empty slot.
+    /// Every slot as the shader reads it, band by band, STRIDE floats: the
+    /// drop's height in rows, its opacity, its character's seed, its
+    /// brightness, its speed in rows a second and the row it started from
+    /// (for the trail it leaves), and two spare; zeros for an empty slot.
     fn write(&self, now: f32, fall: Fall, out: &mut Vec<f32>) {
         out.clear();
         let last = (self.next.len().max(2) - 1) as f32;
@@ -292,9 +297,9 @@ impl Drops {
             let age = now - d.born;
             let (y, alpha) = (d.top - speed * age, if fade > 0.0 { (-age / fade).exp() } else { 0.0 });
             if d.live && alpha >= CUTOFF && y > -1.0 {
-                out.extend_from_slice(&[y, alpha, (d.seed % 65_536) as f32, k.sqrt().recip()]);
+                out.extend_from_slice(&[y, alpha, (d.seed % 65_536) as f32, k.sqrt().recip(), speed, d.top, 0.0, 0.0]);
             } else {
-                out.extend_from_slice(&[0.0; 4]);
+                out.extend_from_slice(&[0.0; STRIDE]);
             }
         }
     }
@@ -360,7 +365,7 @@ mod tests {
     fn shown(drops: &Drops, now: f32, fall: f32, fade: f32, b: usize) -> Vec<(f32, f32)> {
         let mut out = Vec::new();
         drops.write(now, Fall { speed: fall, fade, weight: 0.0 }, &mut out);
-        out[b * SLOTS * 4..(b + 1) * SLOTS * 4].chunks(4).filter(|d| d[1] > 0.0).map(|d| (d[0], d[1])).collect()
+        out[b * SLOTS * STRIDE..(b + 1) * SLOTS * STRIDE].chunks(STRIDE).filter(|d| d[1] > 0.0).map(|d| (d[0], d[1])).collect()
     }
 
     fn hit(b: usize, height: f32) -> Vec<f32> {
@@ -390,7 +395,7 @@ mod tests {
         let fall = Fall { speed: 2.0, fade: 1.0, weight: 0.5 };
         let mut out = Vec::new();
         d.write(1.0, fall, &mut out);
-        let (bass, treble) = (&out[0..4], &out[3 * SLOTS * 4..3 * SLOTS * 4 + 4]);
+        let (bass, treble) = (&out[0..STRIDE], &out[3 * SLOTS * STRIDE..4 * SLOTS * STRIDE]);
         // (1 + weight) either way: two thirds the speed and half again the
         // life for the lowest band; the reverse for the highest.
         assert!((bass[0] - (9.0 - 2.0 / 1.5)).abs() < 1e-4, "bass falls slower: {bass:?}");
@@ -400,7 +405,17 @@ mod tests {
         assert!(bass[3] > 1.1 && treble[3] < 0.9, "brighter and dimmer: {} {}", bass[3], treble[3]);
         // With no weight, every band alike, at full.
         d.write(1.0, Fall { weight: 0.0, ..fall }, &mut out);
-        assert_eq!((out[0], out[1], out[3]), (out[3 * SLOTS * 4], out[3 * SLOTS * 4 + 1], 1.0));
+        assert_eq!((out[0], out[1], out[3]), (out[3 * SLOTS * STRIDE], out[3 * SLOTS * STRIDE + 1], 1.0));
+    }
+
+    #[test]
+    fn a_drop_tells_the_shader_its_speed_and_where_it_started() {
+        let mut d = Drops::new(4);
+        d.update(0.0, &hit(1, 0.5), 12.0);
+        let mut out = Vec::new();
+        d.write(0.5, Fall { speed: 2.0, fade: 1.0, weight: 0.0 }, &mut out);
+        let slot = &out[SLOTS * STRIDE..SLOTS * STRIDE + STRIDE];
+        assert_eq!((slot[0], slot[4], slot[5]), (5.0, 2.0, 6.0), "{slot:?}");
     }
 
     #[test]
@@ -440,7 +455,7 @@ mod tests {
         d.update(0.0, &[0.0; 4], 12.0);
         let mut out = Vec::new();
         d.write(0.0, Fall { speed: 2.0, fade: 1.0, weight: 0.0 }, &mut out);
-        assert_eq!(out.len(), 4 * SLOTS * 4);
+        assert_eq!(out.len(), 4 * SLOTS * STRIDE);
         assert!(out.iter().all(|&v| v == 0.0));
     }
 

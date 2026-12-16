@@ -26,7 +26,7 @@ struct Params {
   tick: f32,        // seconds between characters, as the rain's fading glyphs
   bands: u32,       // levels in the frame, then as many peaks
   mirror: u32,      // 0 rise (low on the left), 1 mirror (low in the centre)
-  slots: u32,       // drops a band, after the peaks: height, opacity, seed, brightness
+  slots: u32,       // drops a band, after the peaks, STRIDE floats each (src/spectrum.rs)
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> frame: array<f32>;
@@ -51,6 +51,10 @@ const EDGE_LOW: f32 = 0.05;      // the opacity of the outermost whole column, a
 const TOP_SOFT: f32 = 0.6;       // cells over which the band's top fades in
 const DROP: f32 = 0.9;           // a fresh drop's brightness; overlapping ones add
 const DROP_WHITE: f32 = 0.35;    // and how white, going green as it fades
+const STRIDE: u32 = 8u;          // floats a drop slot takes: height, opacity, seed, brightness, speed, start, spare
+const TRAIL: u32 = 3u;           // cells of trail a drop leaves above it, at most
+const TRAIL_BRIGHT: f32 = 0.45;  // a trail cell as the drop left it, of the drop's brightness
+const TRAIL_FADE: f32 = 0.35;    // seconds over which a trail cell fades, e-folds
 const DROP_SOFT: f32 = 0.15;     // the fraction of a cell over which a lone character's light tapers to its edges
 
 struct Vertex {
@@ -88,6 +92,16 @@ fn curve(base: u32, at: f32) -> f32 {
   let i = u32(floor(at));
   let j = min(i + 1u, params.bands - 1u);
   return mix(frame[base + i], frame[base + j], at - f32(i));
+}
+
+// A lone character in a cell, at `uv` in it: the tube look, pulled toward
+// white by `white`, its light tapering to the cell's edges so it ends in no
+// square.
+fn lone(code: u32, uv: vec2<f32>, px: vec2<f32>, white: f32) -> vec3<f32> {
+  var c = tube(code, uv, px, globals.time);
+  c = mix(c, vec3<f32>(max(max(c.r, c.g), c.b)), white);
+  let window = smoothstep(vec2<f32>(0.0), vec2<f32>(DROP_SOFT), uv) * smoothstep(vec2<f32>(0.0), vec2<f32>(DROP_SOFT), 1.0 - uv);
+  return c * window.x * window.y;
 }
 
 // The largest level or peak across a column's span, `lo` to `hi` along the
@@ -198,25 +212,33 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   // glow. They fade toward the bottom as the bars do.
   let last = f32(params.bands - 1u);
   let drops = 2u * params.bands;
+  let tick = u32(floor(globals.time / params.tick));
   for (var b = u32(ceil(lo * last)); b < params.bands && f32(b) < hi * last; b++) {
     for (var k = 0u; k < params.slots; k++) {
-      let at = drops + (b * params.slots + k) * 4u;
+      let at = drops + (b * params.slots + k) * STRIDE;
       let opacity = frame[at + 1u];
-      let into = up - frame[at];
-      if (opacity <= 0.0 || into < 0.0 || into >= 1.0) {
+      if (opacity <= 0.0) {
         continue;
       }
-      let dseed = u32(frame[at + 2u]);
-      let dcode = text[(hash(dseed) + u32(floor(globals.time / params.tick))) % n];
-      let duv = vec2<f32>(uv.x, 1.0 - into);
-      var d = tube(dcode, duv, px, globals.time);
-      // A drop is alone in its cell, so its glow must not end in the
-      // cell's square: it tapers to nothing at the edges.
-      let window = smoothstep(vec2<f32>(0.0), vec2<f32>(DROP_SOFT), duv) * smoothstep(vec2<f32>(0.0), vec2<f32>(DROP_SOFT), 1.0 - duv);
-      d *= window.x * window.y;
-      d = mix(d, vec3<f32>(max(max(d.r, d.g), d.b)), DROP_WHITE * opacity * opacity);
-      let low = pow(BOTTOM, 1.0 - clamp(frame[at] / max(top_row, 1.0), 0.0, 1.0));
-      col += d * DROP * frame[at + 3u] * opacity * low;
+      let y = frame[at];
+      let dseed = hash(u32(frame[at + 2u]));
+      let gain = DROP * frame[at + 3u] * opacity;
+      let into = up - y;
+      if (into >= 0.0 && into < 1.0) {
+        let low = pow(BOTTOM, 1.0 - clamp(y / max(top_row, 1.0), 0.0, 1.0));
+        col += lone(text[(dseed + tick) % n], vec2<f32>(uv.x, 1.0 - into), px, DROP_WHITE * opacity * opacity) * gain * low;
+      }
+      // Its trail, as a raindrop's: a character in each row it has passed
+      // (up to TRAIL of them, none above where it started), set where it
+      // was when the drop was there and fading in place from then.
+      let speed = frame[at + 4u];
+      let ago = row - y;
+      if (speed > 0.0 && row <= frame[at + 5u] && ago >= 1.0 && ago <= f32(TRAIL)) {
+        let since = ago / speed;
+        let low = pow(BOTTOM, 1.0 - clamp(row / max(top_row, 1.0), 0.0, 1.0));
+        let ghost = text[(dseed + u32(row) * 7u + tick) % n];
+        col += lone(ghost, uv, px, 0.0) * gain * TRAIL_BRIGHT * exp(-since / TRAIL_FADE) * low;
+      }
     }
   }
   if (all(col <= vec3<f32>(0.0))) {
