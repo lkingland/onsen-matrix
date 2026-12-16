@@ -72,6 +72,7 @@ const TRAIL_BRIGHT: f32 = 0.65;  // a trail cell as the drop left it, of the dro
 const TRAIL_FADE: f32 = 0.6;     // seconds over which a trail cell fades, e-folds
 const LIGHT: f32 = 1.5;          // how much a drop passing through a lit cell brightens it: 1 + LIGHT at the full
 const LIGHT_WHITE: f32 = 0.3;    // and how much whiter
+const SELF_LIGHT: f32 = 0.667;   // a drop's own glow, of its brightness: what the lift above gave it on average
 const LET_GO_SCATTER: f32 = 0.8; // seconds over which a stopped bar's cells let go, each at its own moment
 const LET_GO_SPEED: f32 = 1.0;   // rows a second a cell falls as it lets go
 const LET_GO_G: f32 = 6.0;       // and its fall's speeding up, rows a second a second
@@ -246,6 +247,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   // glow. They fade toward the bottom as the bars do.
   let last = f32(params.bands - 1u);
   let drops = params.drops_at;
+  var fall = vec3<f32>(0.0);
   for (var b = u32(ceil(lo * last)); b < params.bands && f32(b) < hi * last; b++) {
     for (var k = 0u; k < params.slots; k++) {
       let at = drops + (b * params.slots + k) * params.stride;
@@ -265,7 +267,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
       let into = up - y;
       if (into >= 0.0 && into < 1.0) {
         let low = pow(BOTTOM, 1.0 - clamp(y / max(top_row, 1.0), 0.0, 1.0));
-        col += lone(text[(reads + u32(max(start - y, 0.0))) % n], vec2<f32>(uv.x, 1.0 - into), px, min(DROP_WHITE * opacity * opacity + frame[at + SLOT_WHITE] * opacity, 1.0)) * gain * low;
+        // And glows by its own light, as it did when the lift below took the
+        // drops too (the look approved), evenly across the character: the
+        // lift's average over a fall, SELF_LIGHT of its brightness.
+        let glow = min(SELF_LIGHT * frame[at + SLOT_BRIGHT] * opacity, 1.5);
+        let white = min(DROP_WHITE * opacity * opacity + frame[at + SLOT_WHITE] * opacity + LIGHT_WHITE * glow, 1.0);
+        fall += lone(text[(reads + u32(max(start - y, 0.0))) % n], vec2<f32>(uv.x, 1.0 - into), px, white) * gain * low * (1.0 + LIGHT * glow);
       }
       // Its trail, as a raindrop's: a character in each row it has passed
       // (up to TRAIL of them, none above where it started), set where it
@@ -276,14 +283,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let since = ago / speed;
         let low = pow(BOTTOM, 1.0 - clamp(row / max(top_row, 1.0), 0.0, 1.0));
         let ghost = text[(reads + u32(start - row)) % n];
-        col += lone(ghost, uv, px, 0.0) * gain * TRAIL_BRIGHT * exp(-since / TRAIL_FADE) * low;
+        fall += lone(ghost, uv, px, 0.0) * gain * TRAIL_BRIGHT * exp(-since / TRAIL_FADE) * low;
       }
     }
   }
-  if (lit > 0.0 && any(col > vec3<f32>(0.0))) {
+  // The bar's cell the drops pass through, lit by them: only the bar's
+  // own light, not the drops'.
+  if (lit > 0.0 && bright > 0.0) {
     let l = min(lit, 1.5);
     col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), min(LIGHT_WHITE * l, 1.0)) * (1.0 + LIGHT * l);
   }
+  col += fall;
 
   // The bars letting go, the music having stopped: each cell of them as
   // they stood lets go at a moment of its own, falls, speeding up, and
