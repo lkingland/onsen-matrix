@@ -26,7 +26,7 @@ struct Params {
   tick: f32,        // seconds between characters, as the rain's fading glyphs
   bands: u32,       // levels in the frame, then as many peaks
   mirror: u32,      // 0 rise (low on the left), 1 mirror (low in the centre)
-  slots: u32,       // drops a band, after the peaks: height, opacity, seed, spare
+  slots: u32,       // drops a band, after the peaks: height, opacity, seed, brightness
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> frame: array<f32>;
@@ -216,7 +216,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
       d *= window.x * window.y;
       d = mix(d, vec3<f32>(max(max(d.r, d.g), d.b)), DROP_WHITE * opacity * opacity);
       let low = pow(BOTTOM, 1.0 - clamp(frame[at] / max(top_row, 1.0), 0.0, 1.0));
-      col += d * DROP * opacity * low;
+      col += d * DROP * frame[at + 3u] * opacity * low;
     }
   }
   if (all(col <= vec3<f32>(0.0))) {

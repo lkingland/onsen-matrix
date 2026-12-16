@@ -191,7 +191,7 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
     if s.fall > 0.0 {
         band.drops.update(now, &frame.hits, s.rows.max(1) as f32);
     }
-    band.drops.write(now, s.fall, s.fade, &mut band.written);
+    band.drops.write(now, Fall { speed: s.fall, fade: s.fade, weight: s.weight }, &mut band.written);
     band.data.extend_from_slice(&band.written);
     band.data.resize(FRAME, 0.0);
     if let Some(mut buffer) = buffers.get_mut(&band.buffer) {
@@ -218,6 +218,19 @@ pub fn slide(now: f32, drift: f32, period: f32) -> f32 {
         return 0.0;
     }
     drift * (std::f32::consts::TAU * now / period).sin()
+}
+
+/// How the drops fall: `speed` rows a second, fading with the time
+/// constant `fade`, and `weight`, how much heavier the bass is than the
+/// treble. A drop's factor is `(1 + weight)` raised from -1 at the lowest
+/// band to 1 at the highest: it falls that many times faster, fades that
+/// many times sooner, and glows by its square root less. So the bass falls
+/// slow and long and bright, the treble quick and short and faint.
+#[derive(Debug, Clone, Copy)]
+struct Fall {
+    speed: f32,
+    fade: f32,
+    weight: f32,
 }
 
 /// Drops a band can have falling at once; a busy band reuses its oldest.
@@ -267,16 +280,19 @@ impl Drops {
     }
 
     /// Every slot as the shader reads it, band by band: the drop's height
-    /// in rows, its opacity, its character's seed and a spare; zeros for an
-    /// empty slot. Falling `fall` rows a second and fading with the time
-    /// constant `fade`.
-    fn write(&self, now: f32, fall: f32, fade: f32, out: &mut Vec<f32>) {
+    /// in rows, its opacity, its character's seed and its brightness; zeros
+    /// for an empty slot.
+    fn write(&self, now: f32, fall: Fall, out: &mut Vec<f32>) {
         out.clear();
-        for d in &self.drops {
+        let last = (self.next.len().max(2) - 1) as f32;
+        for (i, d) in self.drops.iter().enumerate() {
+            let pitch = (i / SLOTS) as f32 / last;
+            let k = (1.0 + fall.weight.max(0.0)).powf(2.0 * pitch - 1.0);
+            let (speed, fade) = (fall.speed * k, fall.fade / k);
             let age = now - d.born;
-            let (y, alpha) = (d.top - fall * age, if fade > 0.0 { (-age / fade).exp() } else { 0.0 });
+            let (y, alpha) = (d.top - speed * age, if fade > 0.0 { (-age / fade).exp() } else { 0.0 });
             if d.live && alpha >= CUTOFF && y > -1.0 {
-                out.extend_from_slice(&[y, alpha, (d.seed % 65_536) as f32, 0.0]);
+                out.extend_from_slice(&[y, alpha, (d.seed % 65_536) as f32, k.sqrt().recip()]);
             } else {
                 out.extend_from_slice(&[0.0; 4]);
             }
@@ -343,7 +359,7 @@ mod tests {
     /// The slot of band `b` holding a drop, if any, as (height, opacity).
     fn shown(drops: &Drops, now: f32, fall: f32, fade: f32, b: usize) -> Vec<(f32, f32)> {
         let mut out = Vec::new();
-        drops.write(now, fall, fade, &mut out);
+        drops.write(now, Fall { speed: fall, fade, weight: 0.0 }, &mut out);
         out[b * SLOTS * 4..(b + 1) * SLOTS * 4].chunks(4).filter(|d| d[1] > 0.0).map(|d| (d[0], d[1])).collect()
     }
 
@@ -366,13 +382,35 @@ mod tests {
     }
 
     #[test]
+    fn a_bass_drop_falls_slower_lasts_longer_and_glows_brighter_than_a_treble_one() {
+        let mut d = Drops::new(4);
+        let mut hits = vec![0.0; 4];
+        (hits[0], hits[3]) = (0.75, 0.75);
+        d.update(0.0, &hits, 12.0);
+        let fall = Fall { speed: 2.0, fade: 1.0, weight: 0.5 };
+        let mut out = Vec::new();
+        d.write(1.0, fall, &mut out);
+        let (bass, treble) = (&out[0..4], &out[3 * SLOTS * 4..3 * SLOTS * 4 + 4]);
+        // (1 + weight) either way: two thirds the speed and half again the
+        // life for the lowest band; the reverse for the highest.
+        assert!((bass[0] - (9.0 - 2.0 / 1.5)).abs() < 1e-4, "bass falls slower: {bass:?}");
+        assert!((treble[0] - (9.0 - 2.0 * 1.5)).abs() < 1e-4, "treble falls faster: {treble:?}");
+        assert!((bass[1] - (-1.0f32 / 1.5).exp()).abs() < 1e-4, "and fades slower: {bass:?}");
+        assert!((treble[1] - (-1.5f32).exp()).abs() < 1e-4, "or faster: {treble:?}");
+        assert!(bass[3] > 1.1 && treble[3] < 0.9, "brighter and dimmer: {} {}", bass[3], treble[3]);
+        // With no weight, every band alike, at full.
+        d.write(1.0, Fall { weight: 0.0, ..fall }, &mut out);
+        assert_eq!((out[0], out[1], out[3]), (out[3 * SLOTS * 4], out[3 * SLOTS * 4 + 1], 1.0));
+    }
+
+    #[test]
     fn a_drop_is_gone_once_faded_or_below_the_band() {
         let mut d = Drops::new(4);
         d.update(0.0, &hit(0, 0.5), 12.0);
         assert_eq!(shown(&d, 10.0, 0.1, 1.0, 0), vec![], "faded out");
         assert_eq!(shown(&d, 4.0, 2.0, 100.0, 0), vec![], "fallen past the bottom");
         let mut out = Vec::new();
-        d.write(10.0, 0.1, 1.0, &mut out);
+        d.write(10.0, Fall { speed: 0.1, fade: 1.0, weight: 0.0 }, &mut out);
         assert!(out.iter().all(|&v| v == 0.0), "and its slot is empty for the shader");
     }
 
@@ -401,7 +439,7 @@ mod tests {
         let mut d = Drops::new(4);
         d.update(0.0, &[0.0; 4], 12.0);
         let mut out = Vec::new();
-        d.write(0.0, 2.0, 1.0, &mut out);
+        d.write(0.0, Fall { speed: 2.0, fade: 1.0, weight: 0.0 }, &mut out);
         assert_eq!(out.len(), 4 * SLOTS * 4);
         assert!(out.iter().all(|&v| v == 0.0));
     }
