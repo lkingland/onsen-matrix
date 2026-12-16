@@ -40,9 +40,10 @@ const HEAD_WHITE: f32 = 0.35;    // and pulled toward white as one is
 const BODY: f32 = 0.5;           // the cell under the head
 const BODY_FLOOR: f32 = 0.08;    // the bottom of a tall bar
 const TAIL: f32 = 3.0;           // cells over which the body fades, e-folds
-const BOTTOM: f32 = 0.15;        // the opacity of a drop in the bottom row
+const BOTTOM: f32 = 0.15;        // the opacity of a drop, and the gentle fade's bar, in the bottom row
 const GONE: f32 = 2.0;           // rows from the bottom where a bar's body has faded to nothing
 const GONE_CURVE: f32 = 2.0;     // how the body fades toward them: 1 evenly, more for a faster fall at the end
+const GONE_MIX: f32 = 0.667;     // how far from the gentle fade (to BOTTOM) toward the one to nothing: 0 to 1
 const CAP: f32 = 1.4;            // the peak cap
 const CAP_WHITE: f32 = 0.6;
 const EDGE: f32 = 4.0;           // columns over which the band's ends fade out
@@ -149,13 +150,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   var white = 0.0;
   if (row < head) {
     bright = BODY_FLOOR + (BODY - BODY_FLOOR) * exp(-(head - 1.0 - row) / TAIL);
-    // And fades out toward the bottom of the band, to nothing GONE rows
-    // above it, so a bar dissolves before it reaches the floor and the
-    // drops falling through it hold the eye. Full in the top row, easing
-    // down by GONE_CURVE. The head and the cap keep their glow wherever
-    // they are.
+    // And fades out toward the bottom of the band, so the bar dissolves
+    // before it reaches the floor and the drops falling through it hold the
+    // eye: GONE_MIX of the way from a gentle fade (the same factor each row
+    // down, to BOTTOM in the bottom row) to one that reaches nothing GONE
+    // rows above the bottom, easing down by GONE_CURVE. Full in the top
+    // row. The head and the cap keep their glow wherever they are.
+    let gentle = pow(BOTTOM, 1.0 - row / max(top_row, 1.0));
     let rise = clamp((row - GONE + 1.0) / max(top_row - GONE + 1.0, 1.0), 0.0, 1.0);
-    bright *= pow(rise, GONE_CURVE);
+    bright *= mix(gentle, pow(rise, GONE_CURVE), GONE_MIX);
   } else if (row == head) {
     // Lit by how much of the cell the level covers, so the bar moves smoothly.
     bright = HEAD * min(level - head, 1.0);
