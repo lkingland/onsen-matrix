@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2024"
 
 [workspace]
-members = ["crates/nowplaying"]
+members = ["crates/nowplaying", "crates/spectrum"]
 
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = [

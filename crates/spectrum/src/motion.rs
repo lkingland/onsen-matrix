@@ -1,0 +1,248 @@
+//! What the picture does with the levels over time: the bars rise fast and
+//! fall slowly, each band's peak is tossed up and falls back under gravity,
+//! and the whole fades in with the music and out with the silence.
+//!
+//! Plain state with a clock handed in, as the panel's presence is, so the
+//! motion is the same at any frame rate and can be tested without a frame
+//! in sight.
+
+/// A level rises toward a louder one with this time constant, in seconds.
+pub const ATTACK: f32 = 0.015;
+/// And falls toward a quieter one with this one.
+pub const RELEASE: f32 = 0.18;
+/// A peak holds this long, in seconds, before it falls.
+pub const PEAK_HOLD: f32 = 0.4;
+/// Then falls with this acceleration, in levels a second squared.
+pub const PEAK_G: f32 = 2.5;
+/// Presence comes in over this many seconds while there is sound,
+const FADE_IN: f32 = 0.5;
+/// and goes out over this many once there is none.
+const FADE_OUT: f32 = 2.0;
+
+/// The levels, peaks and presence as they move.
+#[derive(Debug, Default, Clone)]
+pub struct Motion {
+    levels: Vec<f32>,
+    peaks: Vec<f32>,
+    /// Where each peak was thrown to, and when.
+    tops: Vec<(f32, f32)>,
+    presence: f32,
+    last: Option<f32>,
+}
+
+impl Motion {
+    /// Moves everything to `now`, toward `raw` (one target level a band).
+    /// `signal` is whether the latest analysis passed the gate; `listening`
+    /// whether there is a capture at all. With none, the levels and peaks
+    /// are 0 and the presence goes out.
+    pub fn update(&mut self, now: f32, raw: &[f32], signal: bool, listening: bool) {
+        let dt = self.last.map_or(0.0, |last| (now - last).max(0.0));
+        self.last = Some(now);
+        let count = raw.len();
+        if self.levels.len() != count {
+            self.levels = vec![0.0; count];
+            self.peaks = vec![0.0; count];
+            self.tops = vec![(0.0, now); count];
+        }
+
+        let sound = signal && listening;
+        let step = if sound { dt / FADE_IN } else { -dt / FADE_OUT };
+        self.presence = (self.presence + step).clamp(0.0, 1.0);
+
+        if !listening {
+            self.levels.fill(0.0);
+            self.peaks.fill(0.0);
+            self.tops.fill((0.0, now));
+            return;
+        }
+        let bands = raw
+            .iter()
+            .zip(&mut self.levels)
+            .zip(&mut self.peaks)
+            .zip(&mut self.tops);
+        for (((&target, level), peak), thrown) in bands {
+            let tau = if target > *level { ATTACK } else { RELEASE };
+            *level += (target - *level) * (1.0 - (-dt / tau).exp());
+
+            // The peak: where it was thrown, held, then falling as a body does.
+            let (top, at) = *thrown;
+            let falling = (now - at - PEAK_HOLD).max(0.0);
+            let fallen = top - 0.5 * PEAK_G * falling * falling;
+            if *level >= fallen {
+                *thrown = (*level, now);
+                *peak = *level;
+            } else {
+                *peak = fallen;
+            }
+        }
+    }
+
+    /// Each band's level, 0 to 1.
+    pub fn levels(&self) -> &[f32] {
+        &self.levels
+    }
+
+    /// Each band's peak, at or above its level.
+    pub fn peaks(&self) -> &[f32] {
+        &self.peaks
+    }
+
+    /// How much of the picture to show, 0 to 1.
+    pub fn presence(&self) -> f32 {
+        self.presence
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The read times of `seconds` at `rate` reads a second, from 0; or, for
+    /// a rate of 0, a jittered schedule between 4 and 40 ms a frame.
+    fn reads(rate: f32, seconds: f32) -> Vec<f32> {
+        if rate > 0.0 {
+            return (0..=(seconds * rate) as usize)
+                .map(|i| i as f32 / rate)
+                .collect();
+        }
+        let (mut t, mut seed, mut out) = (0.0, 7u32, vec![0.0]);
+        while t < seconds {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            t += 0.004 + 0.036 * (seed >> 8) as f32 / (1u32 << 24) as f32;
+            out.push(t);
+        }
+        out
+    }
+
+    const RATES: [f32; 3] = [30.0, 144.0, 0.0];
+
+    #[test]
+    fn attack_and_release_follow_their_curves_at_any_frame_rate() {
+        for rate in RATES {
+            let mut m = Motion::default();
+            let mut start = 0.0;
+            for &t in &reads(rate, 0.2) {
+                start = t;
+                m.update(t, &[1.0], true, true);
+                let want = 1.0 - (-t / ATTACK).exp();
+                assert!(
+                    (m.levels()[0] - want).abs() < 0.01,
+                    "attack at {rate}/s, t={t}: {} want {want}",
+                    m.levels()[0]
+                );
+            }
+            let mut m2 = m.clone();
+            for &t in &reads(rate, 1.0) {
+                m2.update(start + t, &[0.0], true, true);
+                let want = (-t / RELEASE).exp() * m.levels()[0];
+                assert!(
+                    (m2.levels()[0] - want).abs() < 0.01,
+                    "release at {rate}/s, t={t}: {} want {want}",
+                    m2.levels()[0]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_peak_holds_then_falls_to_meet_the_level() {
+        // A level of 1 for a moment, then nothing: the level falls away
+        // within the hold, the peak waits PEAK_HOLD, then falls to meet it.
+        let fall = (2.0 / PEAK_G).sqrt(); // from 1 to 0
+        for rate in RATES {
+            let mut m = Motion::default();
+            let mut moved = None;
+            let mut met = None;
+            let mut thrown = None;
+            for &t in &reads(rate, 3.0) {
+                let target = if t < 0.1 { 1.0 } else { 0.0 };
+                m.update(t, &[target], true, true);
+                let (level, peak) = (m.levels()[0], m.peaks()[0]);
+                assert!(peak >= level, "the peak is never under the level");
+                // When the peak was last thrown: the level's top, just after 0.1 s.
+                // When the fall began, from how far it has come: a peak that
+                // has dropped d has been falling sqrt(2 d / g).
+                let (top, at) = m.tops[0];
+                if t > 0.1 && moved.is_none() && peak < top - 0.01 {
+                    moved = Some(t - at - (2.0 * (top - peak) / PEAK_G).sqrt());
+                    thrown = Some(at);
+                }
+                if let Some(at) = thrown.filter(|_| met.is_none() && peak - level < 0.01) {
+                    met = Some(t - at);
+                }
+            }
+            let moved = moved.expect("the peak fell");
+            let met = met.expect("the peak met the level");
+            assert!(
+                (moved - PEAK_HOLD).abs() < PEAK_HOLD / 10.0,
+                "{rate}/s: held {moved}"
+            );
+            let want = PEAK_HOLD + fall;
+            assert!(
+                (met - want).abs() < want / 10.0,
+                "{rate}/s: met the level after {met}, want {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_louder_level_throws_the_peak_up_again() {
+        let mut m = Motion::default();
+        m.update(0.0, &[0.5], true, true);
+        for i in 1..=10 {
+            m.update(i as f32 * 0.01, &[0.5], true, true);
+        }
+        let before = m.peaks()[0];
+        for i in 11..=20 {
+            m.update(i as f32 * 0.01, &[0.9], true, true);
+        }
+        assert!(m.peaks()[0] > before + 0.3);
+        assert_eq!(
+            m.peaks()[0],
+            m.levels()[0],
+            "a rising level carries its peak"
+        );
+    }
+
+    #[test]
+    fn presence_comes_with_the_sound_and_goes_with_the_silence() {
+        let mut m = Motion::default();
+        let mut t = 0.0;
+        m.update(t, &[0.5], true, true);
+        while t < FADE_IN - 0.05 {
+            t += 0.01;
+            m.update(t, &[0.5], true, true);
+        }
+        assert!(
+            m.presence() > 0.85 && m.presence() < 1.0,
+            "{}",
+            m.presence()
+        );
+        t += 0.1;
+        m.update(t, &[0.5], true, true);
+        assert_eq!(m.presence(), 1.0, "in over half a second");
+        // Silence: out over two seconds.
+        let gone = t;
+        while t < gone + FADE_OUT - 0.1 {
+            t += 0.01;
+            m.update(t, &[0.0], false, true);
+        }
+        assert!(m.presence() > 0.0 && m.presence() < 0.1, "{}", m.presence());
+        t += 0.2;
+        m.update(t, &[0.0], false, true);
+        assert_eq!(m.presence(), 0.0);
+    }
+
+    #[test]
+    fn with_no_capture_the_bars_are_down_and_the_presence_goes() {
+        let mut m = Motion::default();
+        for i in 0..=100 {
+            m.update(i as f32 * 0.01, &[0.8, 0.3], true, true);
+        }
+        assert!(m.levels()[0] > 0.7 && m.presence() == 1.0);
+        m.update(1.01, &[0.8, 0.3], true, false);
+        assert_eq!(m.levels(), &[0.0, 0.0]);
+        assert_eq!(m.peaks(), &[0.0, 0.0]);
+        assert!(m.presence() < 1.0, "on its way out");
+    }
+}

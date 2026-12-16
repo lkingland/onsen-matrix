@@ -1,0 +1,17 @@
+[package]
+name = "spectrum"
+version = "0.1.0"
+edition = "2024"
+description = "The spectrum of what the speakers play: PipeWire's sink monitor, read through pw-record, as log-spaced frequency bands with peaks, for a picture that dances to the music"
+license = "MIT"
+
+[dependencies]
+# The FFTs: pure Rust, no system library.
+rustfft = "6.4"
+# The child's death signal (prctl) and polling its pipe.
+libc = "0.2"
+log = "0.4"
+
+[[bin]]
+name = "spectrum-dump"
+path = "src/bin/dump.rs"
