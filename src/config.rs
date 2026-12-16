@@ -136,7 +136,7 @@ impl Default for Media {
 
 impl Default for Spectrum {
     fn default() -> Self {
-        Spectrum { show: true, width: 0.32, height: 0.139, rows: 12, brightness: 0.6, duck: 0.75, drift: 2.0, drift_period: 120.0, layout: Layout::Rise, fall: 2.0, fade: 1.0, weight: 0.5, loud: 0.5, breath: 0.08, tilt: 4.5, range: 40.0 }
+        Spectrum { show: true, width: 0.32, height: 0.139, rows: 12, brightness: 0.6, duck: 0.75, drift: 2.0, drift_period: 120.0, layout: Layout::Rise, fall: 2.0, fade: 1.0, weight: 0.5, loud: 0.5, breath: 0.25, tilt: 4.5, range: 40.0 }
     }
 }
 
