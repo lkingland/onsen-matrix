@@ -52,9 +52,9 @@ const TOP_SOFT: f32 = 0.6;       // cells over which the band's top fades in
 const DROP: f32 = 0.9;           // a fresh drop's brightness; overlapping ones add
 const DROP_WHITE: f32 = 0.35;    // and how white, going green as it fades
 const STRIDE: u32 = 8u;          // floats a drop slot takes: height, opacity, seed, brightness, speed, start, spare
-const TRAIL: u32 = 3u;           // cells of trail a drop leaves above it, at most
-const TRAIL_BRIGHT: f32 = 0.45;  // a trail cell as the drop left it, of the drop's brightness
-const TRAIL_FADE: f32 = 0.35;    // seconds over which a trail cell fades, e-folds
+const TRAIL: u32 = 6u;           // cells of trail a drop leaves above it, at most
+const TRAIL_BRIGHT: f32 = 1.0;   // a trail cell as the drop left it, of the drop's brightness
+const TRAIL_FADE: f32 = 1.5;     // seconds over which a trail cell fades, e-folds
 const DROP_SOFT: f32 = 0.15;     // the fraction of a cell over which a lone character's light tapers to its edges
 
 struct Vertex {
