@@ -420,6 +420,10 @@ impl Breath {
 /// Seconds a bar's level is held as it falls, so the bars let go as they
 /// stood before the silence was heard, not as they had sunk by then.
 const HOLD: f32 = 0.3;
+/// Seconds the sound must stay back for the bars to come back once they
+/// have let go: music fading out crosses the gate again and again, and
+/// each crossing must not stand the bars up or start them falling again.
+const RETURN: f32 = 0.3;
 /// Seconds after letting go that the bars are gone: fallen and faded. It
 /// outlasts the fall spectrum.wesl draws (LET_GO_SCATTER, LET_GO_SPEED,
 /// LET_GO_G, LET_GO_FADE) at the shipped rows; change one, check the other.
@@ -428,7 +432,8 @@ const LET_GO_LIFE: f32 = 4.0;
 /// The bars letting go when the music stops: each band's level held a
 /// moment, and when the sound falls silent, those levels, which the shader
 /// lets fall cell by cell and fade, as rain, while the live bars stay
-/// hidden. The sound returning brings the live bars back.
+/// hidden. The sound returning, and staying RETURN seconds, brings the
+/// live bars back.
 #[derive(Debug, Default)]
 struct LetGo {
     /// Each band's level held, and since when: a level at or above the
@@ -443,6 +448,8 @@ struct LetGo {
     presence: f32,
     /// The presence at the last update.
     last: f32,
+    /// Since when the sound has been back while the bars let go.
+    back: Option<f32>,
     sounding: bool,
 }
 
@@ -456,14 +463,24 @@ impl LetGo {
                 *held = (level, now);
             }
         }
-        if sound {
-            self.levels.clear();
-        } else if self.sounding {
+        if !self.levels.is_empty() {
+            // Letting go: the bars come back only for sound that stays.
+            if sound {
+                let back = *self.back.get_or_insert(now);
+                if now - back >= RETURN {
+                    self.levels.clear();
+                    self.back = None;
+                }
+            } else {
+                self.back = None;
+                if now - self.at > LET_GO_LIFE {
+                    self.levels.clear();
+                }
+            }
+        } else if !sound && self.sounding {
             self.levels = self.held.iter().map(|h| h.0).collect();
             self.at = now;
             self.presence = self.last;
-        } else if !self.levels.is_empty() && now - self.at > LET_GO_LIFE {
-            self.levels.clear();
         }
         self.sounding = sound;
         self.last = presence;
@@ -773,14 +790,34 @@ mod tests {
     }
 
     #[test]
+    fn a_blip_of_sound_as_the_music_fades_neither_brings_the_bars_back_nor_starts_them_again() {
+        // A fade crosses the gate again and again as it goes.
+        let mut g = LetGo::default();
+        feed(&mut g, 0.0, 1.0, 0.8, true);
+        feed(&mut g, 1.0, 1.2, 0.3, false);
+        let mut out = Vec::new();
+        g.write(&mut out);
+        let fell = out.clone();
+        for k in 0..5 {
+            let at = 1.2 + 0.3 * k as f32;
+            feed(&mut g, at, at + 0.1, 0.4, true);
+            feed(&mut g, at + 0.1, at + 0.3, 0.2, false);
+        }
+        assert!((g.since(2.7) - 1.7).abs() < 0.02, "still the one letting go: {}", g.since(2.7));
+        g.write(&mut out);
+        assert_eq!(out, fell, "of the bars as they stood");
+    }
+
+    #[test]
     fn the_bars_come_back_when_the_music_does_and_are_gone_after_a_while() {
         let mut g = LetGo::default();
         feed(&mut g, 0.0, 1.0, 0.8, true);
         feed(&mut g, 1.0, 1.5, 0.0, false);
         assert!(g.since(1.5) > 0.0);
-        g.update(1.5, true, &[0.5; 4], 1.0);
-        assert_eq!(g.since(1.5), -1.0, "the music is back");
-        feed(&mut g, 1.5, 2.0, 0.8, true);
+        feed(&mut g, 1.5, 1.5 + RETURN - 0.05, 0.5, true);
+        assert!(g.since(1.5 + RETURN - 0.05) > 0.0, "not yet: it must stay");
+        feed(&mut g, 1.5 + RETURN - 0.05, 2.0, 0.8, true);
+        assert_eq!(g.since(2.0), -1.0, "the music is back");
         feed(&mut g, 2.0, 2.0 + LET_GO_LIFE + 0.1, 0.0, false);
         assert_eq!(g.since(2.0 + LET_GO_LIFE + 0.1), -1.0, "fallen and faded");
     }
