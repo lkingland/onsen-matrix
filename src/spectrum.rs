@@ -57,9 +57,12 @@ pub struct SpectrumParams {
     pub tick: f32,    // seconds between characters
     pub bands: u32,   // levels in the frame, then as many peaks
     pub mirror: u32,  // 0 rise, 1 mirror
-    pub slots: u32,   // drops a band, after the peaks in the frame
+    pub slots: u32,   // drops a band
     pub since: f32,   // seconds since the bars let go, the music having stopped; -1, not
-    pub steady: f32,  // brightness and the duck, without the presence: the letting go's
+    pub steady: f32,  // the brightness the bars let go at: as they stood, presence and all
+    pub stride: u32,  // floats a drop slot takes
+    pub drops_at: u32, // where the drop slots start in the frame
+    pub let_go_at: u32, // where the bars as they let go start
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -67,8 +70,8 @@ pub struct SpectrumMaterial {
     #[texture(0)]
     #[sampler(1)]
     pub atlas: Handle<Image>,
-    /// The levels, then the peaks: never empty, since an empty buffer
-    /// cannot be bound.
+    /// The frame (`pack`): never empty, since an empty buffer cannot be
+    /// bound.
     #[storage(2, read_only)]
     pub frame: Handle<ShaderBuffer>,
     #[storage(3, read_only)]
@@ -111,13 +114,37 @@ struct Band {
     data: Vec<f32>,
     drops: Drops,
     written: Vec<f32>,
+    gone: Vec<f32>,
     let_go: LetGo,
     breath: Breath,
 }
 
-/// The frame buffer's length: the levels, the peaks, STRIDE floats for
-/// each drop slot, then the bars as they let go.
-const FRAME: usize = 2 * BANDS + BANDS * SLOTS * STRIDE + BANDS;
+/// The frame buffer, as the shader reads it: where each block starts, and
+/// its length. The levels and the peaks, a float a band; the drop slots,
+/// STRIDE floats each, SLOTS a band; the bars as they let go, a float a
+/// band. `pack` writes it; the shader is told the stride and where the
+/// drops and the let-go start (`SpectrumParams`), so this is the one place
+/// the layout is decided.
+const LEVELS: usize = 0;
+const PEAKS: usize = LEVELS + BANDS;
+const DROPS: usize = PEAKS + BANDS;
+const LET_GO: usize = DROPS + BANDS * SLOTS * STRIDE;
+const FRAME: usize = LET_GO + BANDS;
+
+/// The frame from its blocks, each of its length or empty (nothing yet:
+/// zeros). A block of any other length is a mistake in this file, and is
+/// refused rather than padded into place.
+fn pack(levels: &[f32], peaks: &[f32], drops: &[f32], let_go: &[f32], out: &mut Vec<f32>) {
+    out.clear();
+    for (block, len) in [(levels, PEAKS - LEVELS), (peaks, DROPS - PEAKS), (drops, LET_GO - DROPS), (let_go, FRAME - LET_GO)] {
+        if block.is_empty() {
+            out.resize(out.len() + len, 0.0);
+        } else {
+            assert_eq!(block.len(), len, "a frame block of the wrong length");
+            out.extend_from_slice(block);
+        }
+    }
+}
 
 /// Starts the analyzer: the capture, or the synthetic sound named by
 /// `ONSEN_MATRIX_SPECTRUM` (`tone=HZ`, `sweep`, `pink`, `silence`). Failure
@@ -169,11 +196,14 @@ fn spawn_band(mut commands: Commands, cfg: Res<Config>, canvas: Option<Res<Canva
         bands: BANDS as u32,
         mirror: u32::from(cfg.spectrum.layout == Layout::Mirror),
         slots: SLOTS as u32,
+        stride: STRIDE as u32,
+        drops_at: DROPS as u32,
+        let_go_at: LET_GO as u32,
         ..default()
     };
     let material = materials.add(SpectrumMaterial { atlas: rain.atlas.clone(), frame: buffer.clone(), text: rain.text_buffer.clone(), params });
     commands.spawn((Mesh3d(meshes.add(quad())), MeshMaterial3d(material.clone()), Transform::default(), NoFrustumCulling));
-    commands.insert_resource(Band { material, buffer, data, drops: Drops::new(BANDS), written: Vec::new(), let_go: LetGo::default(), breath: Breath::default() });
+    commands.insert_resource(Band { material, buffer, data, drops: Drops::new(BANDS), written: Vec::new(), gone: Vec::new(), let_go: LetGo::default(), breath: Breath::default() });
 }
 
 /// Once a frame: listen or not, read the bands, and send them and the look
@@ -187,22 +217,16 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
     let frame = &listener.frame;
 
     let band = &mut *band;
-    band.data.clear();
-    band.data.extend_from_slice(&frame.levels);
-    band.data.extend_from_slice(&frame.peaks);
-    band.data.resize(2 * BANDS, 0.0);
     // The drops the landing peaks leave; none with `fall = 0`.
     let s = &cfg.spectrum;
     if s.fall > 0.0 {
         band.drops.update(now, &frame.hits, s.rows.max(1) as f32);
     }
     band.drops.write(now, Fall { speed: s.fall, fade: s.fade, weight: s.weight, loud: s.loud }, &mut band.written);
-    band.data.extend_from_slice(&band.written);
     band.let_go.update(now, frame.sound, &frame.levels, frame.presence);
-    band.let_go.write(&mut band.written);
-    band.written.resize(BANDS, 0.0);
-    band.data.extend_from_slice(&band.written);
-    band.data.resize(FRAME, 0.0);
+    band.let_go.write(&mut band.gone);
+    let breath = band.breath.update(now, &frame.levels, s.breath);
+    pack(&frame.levels, &frame.peaks, &band.written, &band.gone, &mut band.data);
     if let Some(mut buffer) = buffers.get_mut(&band.buffer) {
         buffer.clear();
         buffer.extend_from_slice(&band.data);
@@ -210,7 +234,7 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
     if let Some(mut material) = materials.get_mut(&band.material) {
         let s = &cfg.spectrum;
         let p = &mut material.params;
-        p.bright = brightness(s.brightness, frame.presence, playing.panel, s.duck) * band.breath.update(now, &frame.levels, s.breath);
+        p.bright = brightness(s.brightness, frame.presence, playing.panel, s.duck) * breath;
         p.steady = brightness(s.brightness, band.let_go.presence(), playing.panel, s.duck);
         p.since = band.let_go.since(now);
         p.offset = slide(now, s.drift, s.drift_period) * p.cell;
@@ -249,10 +273,18 @@ struct Fall {
     loud: f32,
 }
 
-/// Floats a drop slot takes in the frame (spectrum.wesl reads the same):
-/// height, opacity, seed, brightness, speed, the row it started from, and
-/// two spare.
+/// Floats a drop slot takes in the frame, and what each holds: its height
+/// in rows, its opacity, where it reads the text from, its brightness, its
+/// speed in rows a second, the row it started from, its whiteness, and a
+/// spare. spectrum.wesl names the same places (a test holds it to them).
 pub const STRIDE: usize = 8;
+const SLOT_Y: usize = 0;
+const SLOT_OPACITY: usize = 1;
+const SLOT_READS: usize = 2;
+const SLOT_BRIGHT: usize = 3;
+const SLOT_SPEED: usize = 4;
+const SLOT_START: usize = 5;
+const SLOT_WHITE: usize = 6;
 /// Characters between where one band's column starts reading the text and
 /// the next's, so each reads its own passage.
 const PASSAGE: u32 = 997;
@@ -311,11 +343,8 @@ impl Drops {
         }
     }
 
-    /// Every slot as the shader reads it, band by band, STRIDE floats: the
-    /// drop's height in rows, its opacity, where it starts in the text, its
-    /// brightness, its speed in rows a second, the row it started from
-    /// (for the trail it leaves), its whiteness, and a spare; zeros for an
-    /// empty slot.
+    /// Every slot as the shader reads it, band by band, STRIDE floats laid
+    /// out as `SLOT_*` say; zeros for an empty slot.
     fn write(&self, now: f32, fall: Fall, out: &mut Vec<f32>) {
         out.clear();
         let last = (self.next.len().max(2) - 1) as f32;
@@ -328,7 +357,10 @@ impl Drops {
             if d.live && alpha >= CUTOFF && y > -1.0 {
                 let loud = fall.loud.clamp(0.0, 1.0);
                 let bright = k.sqrt().recip() * (1.0 + loud * (2.0 * d.height - 1.0));
-                out.extend_from_slice(&[y, alpha, d.at as f32, bright, speed, d.top, loud * d.height, 0.0]);
+                let mut slot = [0.0; STRIDE];
+                (slot[SLOT_Y], slot[SLOT_OPACITY], slot[SLOT_READS], slot[SLOT_BRIGHT]) = (y, alpha, d.at as f32, bright);
+                (slot[SLOT_SPEED], slot[SLOT_START], slot[SLOT_WHITE]) = (speed, d.top, loud * d.height);
+                out.extend_from_slice(&slot);
             } else {
                 out.extend_from_slice(&[0.0; STRIDE]);
             }
@@ -443,7 +475,11 @@ impl LetGo {
     /// The bars as they let go, a level a band; zeros while they stand.
     fn write(&self, out: &mut Vec<f32>) {
         out.clear();
-        out.extend(self.held.iter().enumerate().map(|(i, _)| self.levels.get(i).copied().unwrap_or(0.0)));
+        if self.levels.is_empty() {
+            out.resize(self.held.len(), 0.0);
+        } else {
+            out.extend_from_slice(&self.levels);
+        }
     }
 }
 
@@ -567,6 +603,36 @@ mod tests {
         d.write(0.0, Fall { loud: 0.0, ..fall }, &mut out);
         assert_eq!((out[SLOTS * STRIDE + 3], out[SLOTS * STRIDE + 6]), (1.0, 0.0));
         assert_eq!((out[2 * SLOTS * STRIDE + 3], out[2 * SLOTS * STRIDE + 6]), (1.0, 0.0));
+    }
+
+    #[test]
+    fn the_frame_is_laid_out_as_pinned() {
+        assert_eq!((LEVELS, PEAKS, DROPS, LET_GO, FRAME), (0, 96, 192, 4800, 4896));
+        let (levels, peaks, drops, gone) = ([0.1; BANDS], [0.2; BANDS], vec![0.3; BANDS * SLOTS * STRIDE], [0.4; BANDS]);
+        let mut out = Vec::new();
+        pack(&levels, &peaks, &drops, &gone, &mut out);
+        assert_eq!(out.len(), FRAME);
+        assert_eq!((out[LEVELS], out[PEAKS - 1], out[PEAKS], out[DROPS], out[LET_GO - 1], out[LET_GO], out[FRAME - 1]), (0.1, 0.1, 0.2, 0.3, 0.3, 0.4, 0.4));
+        // Nothing yet in a block is nothing: zeros.
+        pack(&[], &[], &drops, &[], &mut out);
+        assert_eq!((out.len(), out[LEVELS], out[PEAKS], out[LET_GO]), (FRAME, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "frame block")]
+    fn a_block_of_the_wrong_length_is_refused_not_padded() {
+        pack(&[0.1; BANDS], &[0.2; BANDS], &[0.3; 7], &[], &mut Vec::new());
+    }
+
+    #[test]
+    fn the_shader_reads_a_drop_slot_as_it_is_written() {
+        let shader = include_str!("../assets/shaders/spectrum.wesl");
+        for (name, at) in [("Y", SLOT_Y), ("OPACITY", SLOT_OPACITY), ("READS", SLOT_READS), ("BRIGHT", SLOT_BRIGHT), ("SPEED", SLOT_SPEED), ("START", SLOT_START), ("WHITE", SLOT_WHITE)] {
+            let line = format!("const SLOT_{name}: u32 = {at}u;");
+            assert!(shader.contains(&line), "spectrum.wesl must say {line}");
+        }
+        assert!(!shader.contains("const STRIDE"), "the stride comes in the params");
+        assert!(shader.contains("params.drops_at") && shader.contains("params.let_go_at"), "and so do the blocks' places");
     }
 
     /// The breath fed `bass` in the bass bands and `treble` in the rest at

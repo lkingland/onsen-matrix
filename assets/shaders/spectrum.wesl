@@ -26,10 +26,24 @@ struct Params {
   tick: f32,        // seconds between characters, as the rain's fading glyphs
   bands: u32,       // levels in the frame, then as many peaks
   mirror: u32,      // 0 rise (low on the left), 1 mirror (low in the centre)
-  slots: u32,       // drops a band, after the peaks, STRIDE floats each (src/spectrum.rs)
+  slots: u32,       // drops a band
   since: f32,       // seconds since the bars let go, the music having stopped; -1, not
-  steady: f32,      // brightness and the duck, without the presence: the letting go's
+  steady: f32,      // the brightness the bars let go at: as they stood, presence and all
+  stride: u32,      // floats a drop slot takes
+  drops_at: u32,    // where the drop slots start in the frame
+  let_go_at: u32,   // where the bars as they let go start
 };
+
+// The frame, as src/spectrum.rs packs it: the levels from 0, the peaks from
+// `bands`, the drop slots from `drops_at` (`stride` floats each, `slots` a
+// band), the bars as they let go from `let_go_at`. In a drop's slot:
+const SLOT_Y: u32 = 0u;        // its height, in rows
+const SLOT_OPACITY: u32 = 1u;
+const SLOT_READS: u32 = 2u;    // where it reads the text from
+const SLOT_BRIGHT: u32 = 3u;
+const SLOT_SPEED: u32 = 4u;    // rows a second
+const SLOT_START: u32 = 5u;    // the row it started from
+const SLOT_WHITE: u32 = 6u;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> frame: array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<storage, read> text: array<u32>;
@@ -53,7 +67,6 @@ const EDGE_LOW: f32 = 0.05;      // the opacity of the outermost whole column, a
 const TOP_SOFT: f32 = 0.6;       // cells over which the band's top fades in
 const DROP: f32 = 0.9;           // a fresh drop's brightness; overlapping ones add
 const DROP_WHITE: f32 = 0.35;    // and how white, going green as it fades
-const STRIDE: u32 = 8u;          // floats a drop slot takes: height, opacity, seed, brightness, speed, start, whiteness, spare
 const TRAIL: u32 = 4u;           // cells of trail a drop leaves above it, at most
 const TRAIL_BRIGHT: f32 = 0.65;  // a trail cell as the drop left it, of the drop's brightness
 const TRAIL_FADE: f32 = 0.6;     // seconds over which a trail cell fades, e-folds
@@ -232,32 +245,32 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   // the bars and over each other; light adds, so where they cross they
   // glow. They fade toward the bottom as the bars do.
   let last = f32(params.bands - 1u);
-  let drops = 2u * params.bands;
+  let drops = params.drops_at;
   for (var b = u32(ceil(lo * last)); b < params.bands && f32(b) < hi * last; b++) {
     for (var k = 0u; k < params.slots; k++) {
-      let at = drops + (b * params.slots + k) * STRIDE;
-      let opacity = frame[at + 1u];
+      let at = drops + (b * params.slots + k) * params.stride;
+      let opacity = frame[at + SLOT_OPACITY];
       if (opacity <= 0.0) {
         continue;
       }
-      let y = frame[at];
+      let y = frame[at + SLOT_Y];
       // It reads the text as it falls: the character at its start where it
       // started, and the next one in each row it reaches.
-      let start = frame[at + 5u];
-      let reads = u32(frame[at + 2u]);
-      let gain = DROP * frame[at + 3u] * opacity;
+      let start = frame[at + SLOT_START];
+      let reads = u32(frame[at + SLOT_READS]);
+      let gain = DROP * frame[at + SLOT_BRIGHT] * opacity;
       // It lights the bar's cell it passes through, by how much it overlaps
       // the cell, as light through a glyph.
-      lit += max(1.0 - abs(y - row), 0.0) * frame[at + 3u] * opacity;
+      lit += max(1.0 - abs(y - row), 0.0) * frame[at + SLOT_BRIGHT] * opacity;
       let into = up - y;
       if (into >= 0.0 && into < 1.0) {
         let low = pow(BOTTOM, 1.0 - clamp(y / max(top_row, 1.0), 0.0, 1.0));
-        col += lone(text[(reads + u32(max(start - y, 0.0))) % n], vec2<f32>(uv.x, 1.0 - into), px, min(DROP_WHITE * opacity * opacity + frame[at + 6u] * opacity, 1.0)) * gain * low;
+        col += lone(text[(reads + u32(max(start - y, 0.0))) % n], vec2<f32>(uv.x, 1.0 - into), px, min(DROP_WHITE * opacity * opacity + frame[at + SLOT_WHITE] * opacity, 1.0)) * gain * low;
       }
       // Its trail, as a raindrop's: a character in each row it has passed
       // (up to TRAIL of them, none above where it started), set where it
       // was when the drop was there and fading in place from then.
-      let speed = frame[at + 4u];
+      let speed = frame[at + SLOT_SPEED];
       let ago = row - y;
       if (speed > 0.0 && row <= start && ago >= 1.0 && ago <= f32(TRAIL)) {
         let since = ago / speed;
@@ -278,7 +291,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   // be here are this row's and those above it.
   var gone = vec3<f32>(0.0);
   if (params.since >= 0.0) {
-    let level = span(drops + params.bands * params.slots * STRIDE, lo, hi) * params.rows;
+    let level = span(params.let_go_at, lo, hi) * params.rows;
     let head = min(floor(level), top_row);
     for (var r = row; r <= head; r += 1.0) {
       let wait = f32(hash(u32(column + 100000) * 31u + u32(r)) % 1000u) / 1000.0 * LET_GO_SCATTER;
