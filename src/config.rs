@@ -15,6 +15,7 @@ pub struct Config {
     pub droplet: Droplet,
     pub glyph: Glyph,
     pub media: Media,
+    pub spectrum: Spectrum,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -70,6 +71,33 @@ pub struct Media {
     pub scan_max: f32,
 }
 
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct Spectrum {
+    pub show: bool,
+    pub width: f32,
+    pub height: f32,
+    pub rows: u32,
+    pub brightness: f32,
+    pub duck: f32,
+    pub drift: f32,
+    pub drift_period: f32,
+    pub layout: Layout,
+    pub tilt: f32,
+    pub range: f32,
+}
+
+/// Where the frequencies go along the band.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    /// Low notes on the left, high on the right.
+    #[default]
+    Rise,
+    /// Low notes in the centre, high at both ends.
+    Mirror,
+}
+
 impl Default for Run {
     fn default() -> Self {
         Run { fps: 60, limit: 30.0, then: "omarchy-system-lock && sleep 1 && omarchy-brightness-display off".into(), outputs: vec![], exclude: vec![] }
@@ -98,6 +126,12 @@ impl Default for Glyph {
 impl Default for Media {
     fn default() -> Self {
         Media { show: true, size: 0.052, margin: 0.05, hold: 10.0, fade: 0.6, scan: 8.0, scan_max: 20.0 }
+    }
+}
+
+impl Default for Spectrum {
+    fn default() -> Self {
+        Spectrum { show: true, width: 0.2, height: 0.139, rows: 12, brightness: 0.6, duck: 0.75, drift: 2.0, drift_period: 120.0, layout: Layout::Rise, tilt: 4.5, range: 40.0 }
     }
 }
 
@@ -139,6 +173,10 @@ mod tests {
         assert_eq!((shipped.glyph.size, shipped.glyph.life, shipped.glyph.tick), (d.glyph.size, d.glyph.life, d.glyph.tick));
         assert_eq!((shipped.media.show, shipped.media.size, shipped.media.margin), (d.media.show, d.media.size, d.media.margin));
         assert_eq!((shipped.media.hold, shipped.media.fade, shipped.media.scan, shipped.media.scan_max), (d.media.hold, d.media.fade, d.media.scan, d.media.scan_max));
+        let (s, ds) = (&shipped.spectrum, &d.spectrum);
+        assert_eq!((s.show, s.width, s.height, s.rows), (ds.show, ds.width, ds.height, ds.rows));
+        assert_eq!((s.brightness, s.duck, s.drift, s.drift_period), (ds.brightness, ds.duck, ds.drift, ds.drift_period));
+        assert_eq!((s.layout, s.tilt, s.range), (ds.layout, ds.tilt, ds.range));
     }
 
     #[test]

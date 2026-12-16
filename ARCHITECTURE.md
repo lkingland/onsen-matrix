@@ -58,8 +58,12 @@ terminal logs to `~/.local/state/onsen-matrix/log`.
   droplet stamps or moves its head; the GPU computes each glyph's fade,
   character and place from the clock.
 - `assets/shaders/glyph.wesl`: the material's shader: the vertex stage
-  places each quad from its record, the fragment stage draws the tube look
-  and the aura. Bevy reloads it on save.
+  places each quad from its record, the fragment stage draws the aura and
+  the glyph under the tube look. Bevy reloads it on save.
+- `assets/shaders/tube.wesl`: the tube look on its own, and the atlas it
+  draws from (bindings 0 and 1 of any material that imports it): a
+  character's distance field, the grille, the scanlines and the glow. The
+  rain and the spectrum both import it, so they are one look.
 - `src/atlas.rs`: the glyph atlas. Every character as a signed distance
   field in a grid of cells, rendered from Noto Sans CJK at startup, so
   character `n` is cell `n`; distance fields stay crisp at any size and give
@@ -82,7 +86,14 @@ terminal logs to `~/.local/state/onsen-matrix/log`.
   over the whole canvas and drawn into it after bloom and tone mapping,
   sized by the canvas's height, set in the atlas's font. `[media]` in the
   config turns it off, sizes it and times it.
-- `crates/nowplaying`: the library behind it, with no Bevy in it. It
+- `src/spectrum.rs` and `assets/shaders/spectrum.wesl`: the spectrum of
+  what is playing, under the panel. One quad, one material: the shader
+  draws a lattice of square cells over the band, each column as tall as
+  the loudest band it spans, in the rain's characters and look. The Rust
+  side decides when to listen and sends the levels each frame.
+- `crates/spectrum`: the analysis behind it, with no Bevy in it: the
+  capture, the bands, their motion. Its README has the details.
+- `crates/nowplaying`: the library behind the panel, with no Bevy in it. It
   watches the session bus for media players the way the Omarchy bar does
   (every player speaks MPRIS, `org.mpris.MediaPlayer2.*` on D-Bus: Brave for
   the page that is playing, Spotify, mpv), by signal rather than polling,
@@ -91,7 +102,10 @@ terminal logs to `~/.local/state/onsen-matrix/log`.
 - `bin/dev`: the loop. `bin/dev` builds and holds the picture on one display
   (`ONSEN_MATRIX_MONITOR`, default HDMI-A-1); `bin/dev snap` writes the
   canvas to `target/snap.png`; `bin/dev stop`. `bin/burn-in` samples a long
-  run into a CSV and `bin/burn-in report` summarises it. `bin/install`
+  run into a CSV and `bin/burn-in report` summarises it.
+  `bin/spectrum-check` checks a snapshot of the spectrum by the numbers:
+  where the light is, which column a tone lights, that the band is its
+  size, that silence is black. `bin/install`
   builds the package from the checkout and installs it: the only way a
   change reaches the installed binary the menu runs.
 
@@ -189,6 +203,39 @@ input, the actions it listens for. The host ends the run on the End action
 and knows nothing of the panel. The `nowplaying` crate knows nothing of
 any of them.
 
+## The spectrum
+
+While music plays, its spectrum rises at the bottom centre, under the
+panel: columns of the sutra's characters in the rain's dim green, each
+character reading on as the rain's do. It is the sound the speakers play,
+not the player's: PipeWire records the default sink's monitor through
+`pw-record`, a child process tied to the screensaver's life, so whatever
+reaches the speakers shows, whichever player sends it. The default sink
+is never changed.
+
+The sound is cut into 96 bands, 40 Hz to 16 kHz on a log scale: a long
+window for the bass, where a band is a few hertz wide, and a short one
+above 300 Hz, where the long window would smear the beat. The treble is
+lifted and the bass lowered by `tilt` dB an octave about 1 kHz, as the ear
+weighs them, and the bands show `range` dB below a ceiling that follows the
+loudest. Each band rises fast and falls slower, and a peak cap holds above
+it, then drops. The crate's README has the numbers.
+
+It listens while a player says it is playing and for five seconds after;
+with no session bus, for the whole run. Nothing is captured before. The
+band fades in with the music and out with it, and dims to `1 - duck` while
+the panel is in. The cells' lattice slides `drift` cells either way over
+`drift_period` seconds, so no pixel of a display is always the one lit,
+while each column's height follows the frequencies under it, so the shape
+holds still as the lattice moves. `layout = "mirror"` puts the low notes in
+the centre.
+
+`[spectrum]` in the config: `show`, `width` and `height` (fractions of the
+picture's), `rows` (cells in a column, so their size), `brightness`,
+`duck`, `drift`, `drift_period`, `layout`, `tilt` and `range`. Setting
+`ONSEN_MATRIX_SPECTRUM` to `tone=1000`, `sweep`, `pink` or `silence` plays
+that instead of the speakers, for tuning the look.
+
 ## The characters
 
 `assets/lotus-gongyo.txt` is chapters 2 and 16 of the Lotus Sutra in
@@ -219,8 +266,8 @@ in doubt. `bin/dev` runs the checkout's build and never touches the
 installed one.
 The binary finds its assets at `ONSEN_MATRIX_ASSETS`, the installed
 location, or the source tree it was built from. It depends on a Vulkan
-driver, Wayland, Noto Sans CJK and Hyprland, and touches no system
-configuration. In Onsen (Omarchy: Onsen Edition) it is an opt-in "Onsen
+driver, Wayland, Noto Sans CJK, Hyprland and PipeWire (`pw-record`, for the
+spectrum), and touches no system configuration. In Onsen (Omarchy: Onsen Edition) it is an opt-in "Onsen
 Matrix" entry under System in the Super+Esc menu, a menu extension in
 Onsen's config, run as `onsen-matrix --outputs 'desc:LG Electronics'`.
 

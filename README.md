@@ -16,6 +16,7 @@ One scene, spanning every display at once. Built with no ceiling: Rust on the Be
 - **One picture across every display.** All your screens become one canvas with no seam. Choose them by make and model, not by which port they're in.
 - **Gone the instant you touch anything.** Any key but the now-playing panel's, any click, scroll or pointer movement ends it, and so does the session lock. After half an hour it locks the session and turns the displays off, in that order and at once; the first touch afterwards wakes them into the lock screen.
 - **What's playing, in the picture.** The track your browser or player is on, with its thumbnail, title, artist and position, fading in at the bottom centre when the track changes and out again after ten seconds, read the way the Omarchy bar reads it. A thin bar shows how far through the track you are. Space brings it back; with it there, Space plays or pauses, a tap of an arrow skips (Left back to the start of the track, or to the previous one within its first two seconds), an arrow held down scans through the track, faster the longer you hold, Shift+Space sends it away. One line in the config turns it off.
+- **What's playing, as light.** While music plays, its spectrum rises at the bottom centre in columns of the sutra's characters, dim and in the rain's green: what your speakers play, whatever plays it. It dims under the panel and drifts a little so no pixel is always lit. One line in the config turns it off.
 - **Light on the machine.** It polls nothing, and the whole rain is a single draw.
 - **Tuned in one file.** Density, speed, depth, frame rate and run length all live in one commented config.
 
@@ -167,7 +168,8 @@ touch nothing on the system.
 
 Copy [`config.toml`](config.toml) to `~/.config/onsen-matrix/` and change
 what you like: how dense the rain is and how fast it gathers, how fast it
-falls, the frame rate, how far it reaches, how long a run lasts. Every setting is in there at its
+falls, the frame rate, how far it reaches, how long a run lasts, how bright the
+spectrum is and where it sits. Every setting is in there at its
 default, explained. On the command line, `--outputs`, `--exclude`, `--fps`
 and `--limit` override the file for one run.
 

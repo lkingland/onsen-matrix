@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Checks a snapshot of the spectrum (bin/dev snap) against where the band
+should be, by the numbers rather than by eye. Bloom spreads light past the
+band, so the checks are about where the light mostly is, not a hard edge.
+
+  spectrum-check band  SNAP [--width W --height H --rows R] [--tone HZ] [--size]
+  spectrum-check black SNAP
+  spectrum-check still SNAP1 SNAP2 [--width W --height H --rows R]
+
+band:  nine tenths of the light above the bloom's haze (HAZE of 255) is
+       inside the band, nothing further than a band's height from it is
+       brighter than 8 of 255, and with --tone the
+       brightest column is where that frequency maps to, within a cell; with
+       --size, the lit region is the band's size, within a cell.
+black: no pixel brighter than 1 of 255.
+still: the brightest column has moved no more than a cell between the two.
+
+W, H and R are the [spectrum] width, height and rows (defaults 0.2, 0.139,
+12). Reads the PNG through ImageMagick. Exits 1 if any check fails.
+"""
+import math
+import subprocess
+import sys
+
+F_LO, F_HI = 40.0, 16000.0  # the bands' range, as crates/spectrum's analysis
+EDGE = 3.0                  # cells over which the band's ends fade (spectrum.wesl)
+HAZE = 2                    # bloom's faint wash, wide and at most this bright
+
+
+def load(path):
+    """The snapshot as rows of luminance, 0 to 255."""
+    w, h = map(int, subprocess.run(["magick", "identify", "-format", "%w %h", path], check=True, capture_output=True, text=True).stdout.split())
+    raw = subprocess.run(["magick", path, "-colorspace", "Gray", "-depth", "8", "gray:-"], check=True, capture_output=True).stdout
+    return w, h, [raw[y * w:(y + 1) * w] for y in range(h)]
+
+
+def band(w, h, width, height, rows):
+    """The band's rectangle in pixels (left, top, right, bottom) and its cell."""
+    return (w * (0.5 - width / 2), h * (1 - height), w * (0.5 + width / 2), h), h * height / rows
+
+
+def columns(img, rect):
+    """Each pixel column's summed light, across the band's rows."""
+    w, h, px = img
+    left, top, right, bottom = (int(round(v)) for v in rect)
+    sums = [0] * w
+    for y in range(max(top, 0), min(bottom, h)):
+        row = px[y]
+        for x in range(max(left, 0), min(right, w)):
+            sums[x] += row[x]
+    return sums
+
+
+def brightest(img, rect):
+    sums = columns(img, rect)
+    return max(range(len(sums)), key=sums.__getitem__)
+
+
+def args(argv):
+    opts = {"width": 0.2, "height": 0.139, "rows": 12, "tone": None, "size": False}
+    paths = []
+    it = iter(argv)
+    for a in it:
+        if a == "--size":
+            opts["size"] = True
+        elif a.startswith("--"):
+            opts[a[2:]] = float(next(it))
+        else:
+            paths.append(a)
+    return paths, opts
+
+
+results = []
+
+
+def check(name, ok, detail):
+    results.append(ok)
+    print(f"{'PASS' if ok else 'FAIL'}  {name}: {detail}")
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    what, (paths, o) = sys.argv[1], args(sys.argv[2:])
+    if what == "black":
+        _, _, px = load(paths[0])
+        top = max(max(r) for r in px)
+        check("black", top <= 1, f"brightest pixel {top}")
+    elif what == "band":
+        img = load(paths[0])
+        w, h, px = img
+        rect, cell = band(w, h, o["width"], o["height"], int(o["rows"]))
+        left, top, right, bottom = rect
+        reach = bottom - top
+        total = inside = far = 0
+        for y in range(h):
+            row = px[y]
+            for x in range(w):
+                v = row[x]
+                if v <= HAZE:
+                    continue
+                total += v
+                if left <= x < right and top <= y < bottom:
+                    inside += v
+                dx = max(left - x, 0, x - right)
+                dy = max(top - y, 0, y - bottom)
+                if dx > reach or dy > reach:
+                    far = max(far, v)
+        check(f"light above {HAZE} inside the band", total > 0 and inside >= 0.9 * total, f"{inside / total:.3f} of {total}" if total else "no light at all")
+        check("nothing bright far from it", far <= 8, f"brightest beyond a band's height: {far}")
+        if o["tone"]:
+            f = math.log(o["tone"] / F_LO) / math.log(F_HI / F_LO)
+            want = left + f * (right - left)
+            got = brightest(img, rect)
+            check(f"{o['tone']:g} Hz column", abs(got - want) <= cell, f"brightest at x {got}, {o['tone']:g} Hz maps to {want:.0f}, a cell is {cell:.1f}")
+        if o["size"]:
+            # The lit region: columns and rows holding a twentieth of the
+            # brightest one's light. The ends fade over EDGE cells, so the
+            # width is read inside them.
+            cols = columns(img, rect)
+            lit = [x for x, s in enumerate(cols) if s > 0.05 * max(cols)]
+            rows_sum = [sum(px[y][int(left):int(right)]) for y in range(h)]
+            lit_rows = [y for y, s in enumerate(rows_sum) if s > 0.05 * max(rows_sum)]
+            got_w = lit[-1] - lit[0] + 1 if lit else 0
+            got_h = lit_rows[-1] - lit_rows[0] + 1 if lit_rows else 0
+            want_w, want_h = right - left, bottom - top
+            check("width", abs(got_w - want_w) <= (1 + EDGE) * cell, f"lit {got_w} px, the band {want_w:.0f} (ends fade over {EDGE:g} cells of {cell:.1f})")
+            check("height", abs(got_h - want_h) <= cell, f"lit {got_h} px, the band {want_h:.0f}, a cell {cell:.1f}")
+    elif what == "still":
+        a, b = load(paths[0]), load(paths[1])
+        rect, cell = band(a[0], a[1], o["width"], o["height"], int(o["rows"]))
+        xa, xb = brightest(a, rect), brightest(b, rect)
+        check("the frequency axis holds", abs(xa - xb) <= cell, f"brightest column at x {xa} then {xb}, a cell is {cell:.1f}")
+    else:
+        sys.exit(__doc__)
+    sys.exit(0 if all(results) else 1)
+
+
+main()

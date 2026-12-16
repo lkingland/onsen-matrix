@@ -96,6 +96,10 @@ pub struct Rain {
     pub material: Handle<GlyphMaterial>,
     /// The text as atlas indices, in reading order.
     pub text: Vec<u32>,
+    /// The atlas and the text's buffer, for the spectrum to draw with the
+    /// same characters (`spectrum.rs`).
+    pub atlas: Handle<Image>,
+    pub text_buffer: Handle<ShaderBuffer>,
 }
 
 /// Makes the atlas, the text, a buffer of `capacity` records, a mesh with a
@@ -109,10 +113,10 @@ pub fn spawn_rain(commands: &mut Commands, images: &mut Assets<Image>, meshes: &
     let records = vec![GlyphRecord::default(); capacity];
     let glyphs = buffers.add(ShaderBuffer::new(records.clone(), RenderAssetUsages::RENDER_WORLD));
     let text_buffer = buffers.add(ShaderBuffer::new(text.clone(), RenderAssetUsages::RENDER_WORLD));
-    let material = materials.add(GlyphMaterial { atlas, glyphs: glyphs.clone(), text: text_buffer, params });
+    let material = materials.add(GlyphMaterial { atlas: atlas.clone(), glyphs: glyphs.clone(), text: text_buffer.clone(), params });
     let mesh = meshes.add(quads(capacity));
     commands.spawn((Mesh3d(mesh), MeshMaterial3d(material.clone()), Transform::default(), NoFrustumCulling));
-    commands.insert_resource(Rain { records, glyphs, material, text });
+    commands.insert_resource(Rain { records, glyphs, material, text, atlas, text_buffer });
 }
 
 /// A mesh of `n` unit quads. A vertex's position is (record index, corner,

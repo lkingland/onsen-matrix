@@ -78,16 +78,35 @@ pub struct MediaPlugin;
 
 impl Plugin for MediaPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, start).add_systems(
+        // Whatever `[media] show` says: the spectrum reads it either way.
+        app.init_resource::<NowPlaying>().add_systems(Startup, start).add_systems(
             Update,
             (
                 open_panel.run_if(resource_exists::<Player>).run_if(not(resource_exists::<Panel>)),
                 // In order: what changed, what was asked, then the frame's
                 // presence and the drawing of it all.
                 (follow, act, tick_scan, tick_presence, load_art, tick_position, paint).chain().run_if(resource_exists::<Panel>),
-            ),
+                // Then what the other parts are told.
+                publish.after(paint),
+            )
+                .in_set(MediaSet),
         );
     }
+}
+
+/// The media's systems, for a part that reads [`NowPlaying`] to run after.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MediaSet;
+
+/// What the now-playing side knows, for the parts that are not the panel.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct NowPlaying {
+    /// A watcher is running (the panel is on and there is a session bus).
+    pub watching: bool,
+    /// Some player reports Playing.
+    pub playing: bool,
+    /// The panel's opacity, 0 when it is out.
+    pub panel: f32,
 }
 
 // -------------------------------------------------------------- resources
@@ -383,6 +402,18 @@ fn tick_scan(player: Res<Player>, cfg: Res<Config>, time: Res<Time>, mut panel: 
         panel.scan = None;
     }
     panel.presence.show(now, cfg.media.hold);
+}
+
+/// Tells the other parts what is playing and how much of the panel shows.
+fn publish(player: Option<Res<Player>>, panel: Option<Res<Panel>>, mut now: ResMut<NowPlaying>) {
+    let next = NowPlaying {
+        watching: player.is_some(),
+        playing: player.is_some_and(|p| p.0.status().is_some_and(|s| s.playing())),
+        panel: panel.map_or(0.0, |p| p.presence.alpha()),
+    };
+    if *now != next {
+        *now = next;
+    }
 }
 
 /// The frame's presence, and the keys claimed while the panel is in.

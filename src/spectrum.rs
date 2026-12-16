@@ -1,0 +1,303 @@
+//! The spectrum: while music plays, a band of the sutra's glyphs at the
+//! bottom centre of the picture, rising with each frequency band of what the
+//! speakers play. The sound and its bands come from the `spectrum` crate
+//! (crates/spectrum); this side decides when to listen, and draws the band
+//! as one quad with one material, `assets/shaders/spectrum.wesl`, in the
+//! rain's own look and from the rain's own atlas and text.
+//!
+//! It listens while a player says it is playing, and for a few seconds
+//! after; with no watcher on the bus (the panel off, or no bus), it listens
+//! for the whole run and the sound alone decides. The band dims while the
+//! now-playing panel is in, which sits over it.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::material::AlphaMode;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
+use bevy::prelude::*;
+use bevy::render::mesh::MeshVertexBufferLayoutRef;
+use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
+use bevy::render::storage::ShaderBuffer;
+use bevy::shader::ShaderRef;
+use spectrum::{Analyzer, Frame, Settings, Source, Synth};
+
+use crate::config::{Config, Layout};
+use crate::host::Canvas;
+use crate::look::Rain;
+use crate::media::{MediaSet, NowPlaying};
+
+/// Frequency bands analysed. The lattice's columns sample the curve through
+/// them, so the two counts are independent.
+const BANDS: usize = 96;
+/// Seconds the capture stays on after the last Playing; the band has
+/// faded by then.
+const LINGER: f32 = 5.0;
+
+pub struct SpectrumPlugin;
+
+impl Plugin for SpectrumPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(MaterialPlugin::<SpectrumMaterial>::default()).add_systems(Startup, start).add_systems(
+            Update,
+            (spawn_band.run_if(resource_exists::<Listener>).run_if(not(resource_exists::<Band>)), follow.run_if(resource_exists::<Band>)).chain().after(MediaSet),
+        );
+    }
+}
+
+/// What drawing needs. Layout matches `Params` in the shader.
+#[derive(ShaderType, Debug, Clone, Copy, Default)]
+pub struct SpectrumParams {
+    pub rect: Vec4,   // the band in canvas pixels: left, top, right, bottom (y down)
+    pub ndc: Vec4,    // the same in clip space: left, bottom, right, top (y up)
+    pub now: f32,     // seconds
+    pub bright: f32,  // brightness, presence and the duck, together
+    pub rows: f32,    // cells in a column
+    pub cell: f32,    // a cell's side, in canvas pixels
+    pub offset: f32,  // the lattice's slide, in canvas pixels
+    pub tick: f32,    // seconds between characters
+    pub bands: u32,   // levels in the frame, then as many peaks
+    pub mirror: u32,  // 0 rise, 1 mirror
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct SpectrumMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    pub atlas: Handle<Image>,
+    /// The levels, then the peaks: never empty, since an empty buffer
+    /// cannot be bound.
+    #[storage(2, read_only)]
+    pub frame: Handle<ShaderBuffer>,
+    #[storage(3, read_only)]
+    pub text: Handle<ShaderBuffer>,
+    #[uniform(4)]
+    pub params: SpectrumParams,
+}
+
+impl Material for SpectrumMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "shaders/spectrum.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "shaders/spectrum.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// The analyzer and what this side keeps of it.
+#[derive(Resource)]
+struct Listener {
+    analyzer: Analyzer,
+    frame: Frame,
+    linger: Linger,
+    /// A synthetic source listens whatever is playing.
+    synthetic: bool,
+}
+
+/// The band, once drawn.
+#[derive(Resource)]
+struct Band {
+    material: Handle<SpectrumMaterial>,
+    buffer: Handle<ShaderBuffer>,
+    data: Vec<f32>,
+}
+
+/// Starts the analyzer: the capture, or the synthetic sound named by
+/// `ONSEN_MATRIX_SPECTRUM` (`tone=HZ`, `sweep`, `pink`, `silence`). Failure
+/// is a warning and no spectrum.
+fn start(mut commands: Commands, cfg: Res<Config>) {
+    if !cfg.spectrum.show {
+        return;
+    }
+    let synth = std::env::var("ONSEN_MATRIX_SPECTRUM").ok().and_then(|v| parse_synth(&v));
+    let source = synth.map_or(Source::Capture, Source::Synth);
+    let settings = Settings { bands: BANDS, tilt: cfg.spectrum.tilt, range: cfg.spectrum.range };
+    match Analyzer::start(settings, source) {
+        Ok(analyzer) => commands.insert_resource(Listener { analyzer, frame: Frame::default(), linger: Linger::default(), synthetic: synth.is_some() }),
+        Err(e) => warn!("spectrum: none shown: {e}"),
+    }
+}
+
+fn parse_synth(v: &str) -> Option<Synth> {
+    match v {
+        "sweep" => Some(Synth::Sweep),
+        "pink" => Some(Synth::Pink),
+        "silence" => Some(Synth::Silence),
+        _ => v.strip_prefix("tone=").and_then(|hz| hz.parse().ok()).map(Synth::Tone),
+    }
+}
+
+/// The band, once the canvas exists to size it by: one quad, one material,
+/// the rain's atlas and text.
+#[allow(clippy::too_many_arguments)]
+fn spawn_band(mut commands: Commands, cfg: Res<Config>, canvas: Option<Res<Canvas>>, rain: Option<Res<Rain>>, images: Res<Assets<Image>>, mut meshes: ResMut<Assets<Mesh>>, mut buffers: ResMut<Assets<ShaderBuffer>>, mut materials: ResMut<Assets<SpectrumMaterial>>) {
+    let (Some(canvas), Some(rain)) = (canvas, rain) else { return };
+    let Some(size) = images.get(&canvas.0).map(|i| i.size()) else { return };
+    let geometry = Geometry::new(size, cfg.spectrum.width, cfg.spectrum.height, cfg.spectrum.rows);
+    let data = vec![0.0f32; 2 * BANDS];
+    let buffer = buffers.add(ShaderBuffer::new(data.clone(), RenderAssetUsages::RENDER_WORLD));
+    let params = SpectrumParams {
+        rect: geometry.rect,
+        ndc: geometry.ndc,
+        rows: cfg.spectrum.rows.max(1) as f32,
+        cell: geometry.cell,
+        tick: cfg.glyph.tick,
+        bands: BANDS as u32,
+        mirror: u32::from(cfg.spectrum.layout == Layout::Mirror),
+        ..default()
+    };
+    let material = materials.add(SpectrumMaterial { atlas: rain.atlas.clone(), frame: buffer.clone(), text: rain.text_buffer.clone(), params });
+    commands.spawn((Mesh3d(meshes.add(quad())), MeshMaterial3d(material.clone()), Transform::default(), NoFrustumCulling));
+    commands.insert_resource(Band { material, buffer, data });
+}
+
+/// Once a frame: listen or not, read the bands, and send them and the look
+/// to the GPU.
+fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut listener: ResMut<Listener>, mut band: ResMut<Band>, mut buffers: ResMut<Assets<ShaderBuffer>>, mut materials: ResMut<Assets<SpectrumMaterial>>) {
+    let now = time.elapsed_secs();
+    let listener = &mut *listener;
+    let wanted = listener.synthetic || listener.linger.wants(now, &playing);
+    listener.analyzer.listen(wanted);
+    listener.analyzer.read(now, &mut listener.frame);
+    let frame = &listener.frame;
+
+    let band = &mut *band;
+    band.data.clear();
+    band.data.extend_from_slice(&frame.levels);
+    band.data.extend_from_slice(&frame.peaks);
+    band.data.resize(2 * BANDS, 0.0);
+    if let Some(mut buffer) = buffers.get_mut(&band.buffer) {
+        buffer.clear();
+        buffer.extend_from_slice(&band.data);
+    }
+    if let Some(mut material) = materials.get_mut(&band.material) {
+        let s = &cfg.spectrum;
+        let p = &mut material.params;
+        p.now = now;
+        p.bright = brightness(s.brightness, frame.presence, playing.panel, s.duck);
+        p.offset = slide(now, s.drift, s.drift_period) * p.cell;
+    }
+}
+
+/// The band's brightness: the setting, times the presence of the music,
+/// dimmed to `1 - duck` while the panel is in.
+pub fn brightness(setting: f32, presence: f32, panel: f32, duck: f32) -> f32 {
+    setting * presence * (1.0 - duck.clamp(0.0, 1.0) * panel.clamp(0.0, 1.0))
+}
+
+/// The lattice's slide, in cells: `drift` either way over `period` seconds.
+pub fn slide(now: f32, drift: f32, period: f32) -> f32 {
+    if period <= 0.0 {
+        return 0.0;
+    }
+    drift * (std::f32::consts::TAU * now / period).sin()
+}
+
+/// Whether to capture: while something plays, and `LINGER` seconds after;
+/// always, when there is no watcher to say.
+#[derive(Debug, Default)]
+struct Linger {
+    last_playing: Option<f32>,
+}
+
+impl Linger {
+    fn wants(&mut self, now: f32, playing: &NowPlaying) -> bool {
+        if !playing.watching {
+            return true;
+        }
+        if playing.playing {
+            self.last_playing = Some(now);
+            return true;
+        }
+        self.last_playing.is_some_and(|at| now - at < LINGER)
+    }
+}
+
+/// Where the band is on the canvas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Geometry {
+    /// Canvas pixels, y down: left, top, right, bottom.
+    rect: Vec4,
+    /// Clip space, y up: left, bottom, right, top.
+    ndc: Vec4,
+    /// A cell's side, in canvas pixels.
+    cell: f32,
+}
+
+impl Geometry {
+    /// The band centred on a canvas of `size`, `width` and `height` of it,
+    /// its bottom edge the canvas's, `rows` cells tall.
+    fn new(size: UVec2, width: f32, height: f32, rows: u32) -> Self {
+        let (w, h) = (size.x as f32, size.y as f32);
+        let (width, height) = (width.clamp(0.0, 1.0), height.clamp(0.0, 1.0));
+        let rect = Vec4::new(w * (0.5 - width / 2.0), h * (1.0 - height), w * (0.5 + width / 2.0), h);
+        let ndc = Vec4::new(-width, -1.0, width, -1.0 + 2.0 * height);
+        Self { rect, ndc, cell: h * height / rows.max(1) as f32 }
+    }
+}
+
+/// One quad, its corners' uv 0..1 with y down; the shader places it.
+fn quad() -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32, 0.0, 0.0]; 4])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 4])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+        .with_inserted_indices(Indices::U32(vec![0, 2, 1, 0, 3, 2]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_band_dims_with_the_panel_and_follows_the_music() {
+        assert_eq!(brightness(0.6, 1.0, 0.0, 0.75), 0.6);
+        assert!((brightness(0.6, 1.0, 1.0, 0.75) - 0.15).abs() < 1e-6, "to 1 - duck while the panel is in");
+        assert!((brightness(0.6, 1.0, 0.5, 0.75) - 0.375).abs() < 1e-6, "following the panel's fade");
+        assert_eq!(brightness(0.6, 0.0, 0.0, 0.75), 0.0, "nothing with no music");
+        assert!((brightness(0.6, 0.5, 0.0, 0.75) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_lattice_slides_drift_cells_either_way_over_the_period() {
+        assert_eq!(slide(0.0, 2.0, 120.0), 0.0);
+        assert!((slide(30.0, 2.0, 120.0) - 2.0).abs() < 1e-5, "a quarter of the way: all the way right");
+        assert!(slide(60.0, 2.0, 120.0).abs() < 1e-4, "half: back in the middle");
+        assert!((slide(90.0, 2.0, 120.0) + 2.0).abs() < 1e-5, "three quarters: all the way left");
+        assert!((slide(150.0, 2.0, 120.0) - 2.0).abs() < 1e-4, "and again");
+        assert_eq!(slide(30.0, 2.0, 0.0), 0.0, "no period, no slide");
+    }
+
+    #[test]
+    fn capture_follows_the_players_and_lingers() {
+        let mut l = Linger::default();
+        let playing = NowPlaying { watching: true, playing: true, panel: 0.0 };
+        let paused = NowPlaying { playing: false, ..playing };
+        assert!(!l.wants(0.0, &paused), "nothing has played yet");
+        assert!(l.wants(1.0, &playing));
+        assert!(l.wants(1.0 + LINGER - 0.1, &paused), "lingers after the last Playing");
+        assert!(!l.wants(1.0 + LINGER + 0.1, &paused), "then stops");
+        let blind = NowPlaying::default();
+        assert!(l.wants(100.0, &blind), "no watcher: the sound alone decides");
+    }
+
+    #[test]
+    fn the_band_sits_at_the_bottom_centre_in_square_cells() {
+        // Today's canvas: three 4K displays side by side.
+        let g = Geometry::new(UVec2::new(11520, 2160), 0.2, 0.139, 12);
+        assert!((g.rect.z - g.rect.x - 2304.0).abs() < 0.5, "a fifth of the width: {:?}", g.rect);
+        assert!((g.rect.x + g.rect.z) / 2.0 - 5760.0 < 0.5, "centred");
+        assert!((g.rect.w - g.rect.y - 300.24).abs() < 0.5, "{:?}", g.rect);
+        assert_eq!(g.rect.w, 2160.0, "its bottom is the canvas's");
+        assert!((g.cell - 25.02).abs() < 0.01);
+        assert!(g.rect.x > 3840.0 && g.rect.z < 7680.0, "inside the middle display");
+        assert_eq!(g.ndc, Vec4::new(-0.2, -1.0, 0.2, -1.0 + 0.278));
+    }
+}

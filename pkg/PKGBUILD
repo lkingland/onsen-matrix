@@ -2,16 +2,17 @@
 #
 #     makepkg -D pkg -si
 #
-# The package carries the binary and the assets (the text, the shader) and
+# The package carries the binary and the assets (the text, the shaders) and
 # nothing else; the screensaver touches no system configuration.
 pkgname=onsen-matrix
-pkgver=1.0.0.r98.g66aa58ca
+pkgver=1.0.0.r106.g4c3cf0ef
 pkgrel=1
 pkgdesc='A screensaver for Hyprland: a three-dimensional rain of the Lotus Sutra, across every display'
 arch=('x86_64' 'aarch64')
 url='https://github.com/lkingland/onsen-matrix'
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'vulkan-icd-loader' 'noto-fonts-cjk' 'hyprland')
+# pipewire-audio carries pw-record, which reads what the speakers play for the spectrum.
+depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'vulkan-icd-loader' 'noto-fonts-cjk' 'hyprland' 'pipewire-audio')
 makedepends=('cargo')
 options=('!lto' '!debug')
 
@@ -42,7 +43,11 @@ check() {
 package() {
   cd "$(_root)"
   install -Dm755 target/release/onsen-matrix "$pkgdir/usr/bin/onsen-matrix"
-  install -Dm644 assets/shaders/glyph.wesl "$pkgdir/usr/share/onsen-matrix/assets/shaders/glyph.wesl"
+  # Every shader: the binary loads them by name from the installed assets, and
+  # they import one another, so one left out is a picture that never draws.
+  for shader in assets/shaders/*.wesl; do
+    install -Dm644 "$shader" "$pkgdir/usr/share/onsen-matrix/$shader"
+  done
   install -Dm644 assets/lotus-gongyo.txt "$pkgdir/usr/share/onsen-matrix/assets/lotus-gongyo.txt"
   install -Dm644 assets/lotus-sutra.txt "$pkgdir/usr/share/onsen-matrix/assets/lotus-sutra.txt"
   install -Dm644 README.md "$pkgdir/usr/share/doc/onsen-matrix/README.md"

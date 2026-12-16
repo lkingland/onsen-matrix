@@ -1,0 +1,173 @@
+// How the spectrum looks. Edit and save: Bevy reloads this file.
+//
+// One quad, placed in clip space at the band's rectangle at the bottom
+// centre of the picture. The fragment shader lays a lattice of square cells
+// over it and lights each column of cells up to the music's level at that
+// column's frequency, in the rain's own language: the top lit cell is a
+// bright head, the cells beneath it fade like a trail, and a peak cap of one
+// bright glyph is thrown up above the bar and falls back. Every cell is a
+// character of the sutra drawn through the rain's tube look. The lattice
+// slides slowly left and right under a frequency axis that stays put, so no
+// pixel is always lit.
+
+// The atlas, its bindings (0 and 1) and the tube look, shared with the rain.
+import super::tube::{tube};
+
+// What drawing needs; matches SpectrumParams in src/spectrum.rs.
+struct Params {
+  rect: vec4<f32>,  // the band in canvas pixels: left, top, right, bottom (y down)
+  ndc: vec4<f32>,   // the same in clip space: left, bottom, right, top (y up)
+  now: f32,         // seconds
+  bright: f32,      // brightness, presence and the duck, together
+  rows: f32,        // cells in a column
+  cell: f32,        // a cell's side, in canvas pixels
+  offset: f32,      // the lattice's slide, in canvas pixels
+  tick: f32,        // seconds between characters, as the rain's fading glyphs
+  bands: u32,       // levels in the frame, then as many peaks
+  mirror: u32,      // 0 rise (low on the left), 1 mirror (low in the centre)
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> frame: array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var<storage, read> text: array<u32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> params: Params;
+
+// ---------------------------------------------------------------- the look
+
+const HEAD: f32 = 1.3;           // the top lit cell, as bright as a droplet's head
+const HEAD_WHITE: f32 = 0.35;    // and pulled toward white as one is
+const BODY: f32 = 0.5;           // the cell under the head
+const BODY_FLOOR: f32 = 0.08;    // the bottom of a tall bar
+const TAIL: f32 = 3.0;           // cells over which the body fades, e-folds
+const CAP: f32 = 1.4;            // the peak cap
+const CAP_WHITE: f32 = 0.6;
+const EDGE: f32 = 3.0;           // cells over which the band's ends fade out
+const TOP_SOFT: f32 = 0.6;       // cells over which the band's top fades in
+
+struct Vertex {
+  @location(0) position: vec3<f32>,
+  @location(1) normal: vec3<f32>,
+  @location(2) uv: vec2<f32>,      // the corner's, 0..1 with y down
+};
+
+struct VertexOutput {
+  @builtin(position) position: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+// The corner's place in clip space. Bevy's depth is reversed and an
+// additive material writes none, so any z in (0, 1] draws.
+@vertex
+fn vertex(v: Vertex) -> VertexOutput {
+  var out: VertexOutput;
+  let x = mix(params.ndc.x, params.ndc.z, v.uv.x);
+  let y = mix(params.ndc.w, params.ndc.y, v.uv.y);
+  out.position = vec4<f32>(x, y, 0.5, 1.0);
+  out.uv = v.uv;
+  return out;
+}
+
+fn hash(n: u32) -> u32 {
+  var x = n * 747796405u + 2891336453u;
+  x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+  return (x >> 22u) ^ x;
+}
+
+// The level or peak (`base` 0 or `bands`) at `at`, in bands, interpolated
+// between the bands either side.
+fn curve(base: u32, at: f32) -> f32 {
+  let i = u32(floor(at));
+  let j = min(i + 1u, params.bands - 1u);
+  return mix(frame[base + i], frame[base + j], at - f32(i));
+}
+
+// The largest level or peak across a column's span, `lo` to `hi` along the
+// frequency axis (0 to 1): the curve at both edges and every band between.
+// A column that covers several bands shows the loudest of them, so a narrow
+// peak keeps its height however many columns fit, and holds still as the
+// lattice slides.
+fn span(base: u32, lo: f32, hi: f32) -> f32 {
+  let last = f32(params.bands - 1u);
+  let a = clamp(lo, 0.0, 1.0) * last;
+  let b = clamp(hi, 0.0, 1.0) * last;
+  var v = max(curve(base, a), curve(base, b));
+  for (var i = u32(ceil(a)); f32(i) <= b; i++) {
+    v = max(v, frame[base + i]);
+  }
+  return v;
+}
+
+@fragment
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+  // Nothing playing, or nothing yet: nothing to draw, and nothing to pay.
+  if (params.bright <= 0.0) {
+    discard;
+  }
+  let px = in.position.xy;
+  let width = params.rect.z - params.rect.x;
+  let height = params.rect.w - params.rect.y;
+  let cell = params.cell;
+
+  // The lattice: which cell this pixel is in, and where in it. Columns
+  // slide with the offset; rows count up from the bottom edge.
+  let lx = px.x - params.rect.x - params.offset;
+  let column = i32(floor(lx / cell));
+  let up = (params.rect.w - px.y) / cell;
+  let row = floor(up);
+  let uv = vec2<f32>(fract(lx / cell), 1.0 - fract(up));
+
+  // The column's span of the frequency axis, from its edges, which the
+  // slide carries. Mirrored, low notes are in the centre: a column across
+  // the centre reaches down to the lowest band.
+  let left = (f32(column) * cell + params.offset) / width;
+  let right = left + cell / width;
+  var lo = left;
+  var hi = right;
+  if (params.mirror == 1u) {
+    let a = abs(2.0 * left - 1.0);
+    let b = abs(2.0 * right - 1.0);
+    lo = select(min(a, b), 0.0, left < 0.5 && right > 0.5);
+    hi = max(a, b);
+  }
+  let level = span(0u, lo, hi) * params.rows;
+  let peak = span(params.bands, lo, hi) * params.rows;
+
+  // How bright this cell is: the head, the body beneath it, the cap above.
+  let head = floor(level);
+  var bright = 0.0;
+  var white = 0.0;
+  if (row < head) {
+    bright = BODY_FLOOR + (BODY - BODY_FLOOR) * exp(-(head - 1.0 - row) / TAIL);
+  } else if (row == head) {
+    // Lit by how much of the cell the level covers, so the bar moves smoothly.
+    bright = HEAD * (level - head);
+    white = HEAD_WHITE;
+  }
+  let cap = floor(peak);
+  if (row == cap && cap > head && peak > 0.5) {
+    bright = CAP;
+    white = CAP_WHITE;
+  }
+  if (bright <= 0.0) {
+    discard;
+  }
+
+  // The character: each column reads the text upward from a place of its
+  // own, and reads on every tick, as a fading glyph does.
+  let n = arrayLength(&text);
+  let seed = hash(u32(column + 100000));
+  let phase = f32(hash(seed) % 1000u) / 1000.0 * params.tick;
+  let step = u32(floor((params.now + phase) / params.tick));
+  let code = text[(seed + u32(row) + step) % n];
+
+  var col = tube(code, uv, px, params.now);
+  col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), white);
+
+  // The band's ends fade out and its top fades in, so it does not end in a
+  // ruled line.
+  let x = px.x - params.rect.x;
+  let edges = smoothstep(0.0, EDGE * cell, x) * smoothstep(0.0, EDGE * cell, width - x);
+  let top = smoothstep(0.0, TOP_SOFT * cell, px.y - params.rect.y);
+
+  // Light, additive, alpha 0, as the rain's: nothing here hides anything.
+  return vec4<f32>(col * bright * edges * top * params.bright, 0.0);
+}

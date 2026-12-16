@@ -17,6 +17,8 @@ bevy = { version = "0.20", default-features = false, features = [
 ] }
 # What is playing, from the media players on the session bus (crates/nowplaying).
 nowplaying = { path = "crates/nowplaying" }
+# The spectrum of what the speakers play, from PipeWire (crates/spectrum).
+spectrum = { path = "crates/spectrum" }
 bytemuck = { version = "1.25", features = ["derive"] }
 fontdue = "0.9.4"
 libc = "0.2"
