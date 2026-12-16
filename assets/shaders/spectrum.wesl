@@ -51,7 +51,7 @@ const EDGE_LOW: f32 = 0.05;      // the opacity of the outermost whole column, a
 const TOP_SOFT: f32 = 0.6;       // cells over which the band's top fades in
 const DROP: f32 = 0.9;           // a fresh drop's brightness; overlapping ones add
 const DROP_WHITE: f32 = 0.35;    // and how white, going green as it fades
-const STRIDE: u32 = 8u;          // floats a drop slot takes: height, opacity, seed, brightness, speed, start, spare
+const STRIDE: u32 = 8u;          // floats a drop slot takes: height, opacity, seed, brightness, speed, start, whiteness, spare
 const TRAIL: u32 = 4u;           // cells of trail a drop leaves above it, at most
 const TRAIL_BRIGHT: f32 = 0.65;  // a trail cell as the drop left it, of the drop's brightness
 const TRAIL_FADE: f32 = 0.6;     // seconds over which a trail cell fades, e-folds
@@ -226,7 +226,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
       let into = up - y;
       if (into >= 0.0 && into < 1.0) {
         let low = pow(BOTTOM, 1.0 - clamp(y / max(top_row, 1.0), 0.0, 1.0));
-        col += lone(text[(dseed + tick) % n], vec2<f32>(uv.x, 1.0 - into), px, DROP_WHITE * opacity * opacity) * gain * low;
+        col += lone(text[(dseed + tick) % n], vec2<f32>(uv.x, 1.0 - into), px, min(DROP_WHITE * opacity * opacity + frame[at + 6u] * opacity, 1.0)) * gain * low;
       }
       // Its trail, as a raindrop's: a character in each row it has passed
       // (up to TRAIL of them, none above where it started), set where it

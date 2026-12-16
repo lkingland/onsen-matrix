@@ -86,6 +86,7 @@ pub struct Spectrum {
     pub fall: f32,
     pub fade: f32,
     pub weight: f32,
+    pub loud: f32,
     pub tilt: f32,
     pub range: f32,
 }
@@ -134,7 +135,7 @@ impl Default for Media {
 
 impl Default for Spectrum {
     fn default() -> Self {
-        Spectrum { show: true, width: 0.32, height: 0.139, rows: 12, brightness: 0.6, duck: 0.75, drift: 2.0, drift_period: 120.0, layout: Layout::Rise, fall: 2.0, fade: 1.0, weight: 0.5, tilt: 4.5, range: 40.0 }
+        Spectrum { show: true, width: 0.32, height: 0.139, rows: 12, brightness: 0.6, duck: 0.75, drift: 2.0, drift_period: 120.0, layout: Layout::Rise, fall: 2.0, fade: 1.0, weight: 0.5, loud: 0.5, tilt: 4.5, range: 40.0 }
     }
 }
 
@@ -180,7 +181,7 @@ mod tests {
         assert_eq!((s.show, s.width, s.height, s.rows), (ds.show, ds.width, ds.height, ds.rows));
         assert_eq!((s.brightness, s.duck, s.drift, s.drift_period), (ds.brightness, ds.duck, ds.drift, ds.drift_period));
         assert_eq!((s.layout, s.tilt, s.range), (ds.layout, ds.tilt, ds.range));
-        assert_eq!((s.fall, s.fade, s.weight), (ds.fall, ds.fade, ds.weight));
+        assert_eq!((s.fall, s.fade, s.weight, s.loud), (ds.fall, ds.fade, ds.weight, ds.loud));
     }
 
     #[test]
