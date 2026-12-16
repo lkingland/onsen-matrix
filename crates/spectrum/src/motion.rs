@@ -375,4 +375,71 @@ mod tests {
         m.update(0.31, &[0.0], true, false);
         assert_eq!(m.hits(), &[0.0]);
     }
+
+    #[test]
+    fn a_note_struck_again_lands_again() {
+        for rate in RATES {
+            let hits = hits_of(rate, 2.0, |t| {
+                if t < 0.3 || (1.0..1.3).contains(&t) {
+                    0.8
+                } else {
+                    0.2
+                }
+            });
+            assert_eq!(hits.len(), 2, "at {rate}/s: {hits:?}");
+        }
+    }
+
+    #[test]
+    fn a_wide_wobble_lands_at_most_once_a_hold() {
+        let hits = hits_of(144.0, 2.0, |t| {
+            if ((t * 20.0) as u32).is_multiple_of(2) {
+                0.8
+            } else {
+                0.2
+            }
+        });
+        assert!(hits.len() >= 3, "{hits:?}");
+        for w in hits.windows(2) {
+            assert!(w[1].0 - w[0].0 >= PEAK_HOLD - 1e-4, "{hits:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_note_s_wobble_lands_only_its_onset() {
+        for rate in RATES {
+            let hits = hits_of(rate, 3.0, |t| {
+                0.8 + 0.01 * (std::f32::consts::TAU * 7.0 * t).sin()
+            });
+            assert_eq!(hits.len(), 1, "at {rate}/s: {hits:?}");
+        }
+    }
+
+    #[test]
+    fn after_no_capture_the_first_onset_lands() {
+        let mut m = Motion::default();
+        let mut t = 0.0;
+        let mut hits = 0;
+        let mut step = |m: &mut Motion, t: &mut f32, dt: f32, target: f32, listening: bool| {
+            *t += dt;
+            m.update(*t, &[target], true, listening);
+            u32::from(m.hits()[0] > 0.0)
+        };
+        for _ in 0..60 {
+            hits += step(&mut m, &mut t, 1.0 / 60.0, 0.8, true);
+        }
+        for _ in 0..30 {
+            hits += step(&mut m, &mut t, 1.0 / 60.0, 0.75, true);
+        }
+        assert_eq!(hits, 1, "the onset");
+        for _ in 0..30 {
+            step(&mut m, &mut t, 1.0 / 60.0, 0.75, false);
+        }
+        // Back, after a long frame: the level is at its top in one step.
+        hits = step(&mut m, &mut t, 0.5, 0.78, true);
+        for _ in 0..30 {
+            hits += step(&mut m, &mut t, 1.0 / 60.0, 0.7, true);
+        }
+        assert_eq!(hits, 1, "the first onset after listening again");
+    }
 }
