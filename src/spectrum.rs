@@ -228,7 +228,7 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
         let s = &cfg.spectrum;
         let p = &mut material.params;
         p.bright = brightness(s.brightness, frame.presence, playing.panel, s.duck) * breath;
-        p.steady = brightness(s.brightness, band.let_go.presence(), playing.panel, s.duck);
+        p.steady = brightness(s.brightness, band.let_go.presence(), playing.panel, s.duck) * breath;
         p.since = band.let_go.since(now);
         p.offset = slide(now, s.drift, s.drift_period) * p.cell;
     }
@@ -659,6 +659,13 @@ mod tests {
         }
         assert!(!shader.contains("const STRIDE"), "the stride comes in the params");
         assert!(shader.contains("params.drops_at") && shader.contains("params.let_go_at"), "and so do the blocks' places");
+        // The params' last fields are alike in type, so a swap would pass
+        // unseen: they stand in the same order on both sides.
+        let rust = include_str!("spectrum.rs");
+        let order = |text: &str, names: [&str; 3]| names.map(|n| text.find(n).unwrap_or_else(|| panic!("{n}")));
+        let (r, w) = (order(rust, ["pub stride: u32", "pub drops_at: u32", "pub let_go_at: u32"]), order(shader, ["  stride: u32", "  drops_at: u32", "  let_go_at: u32"]));
+        assert!(r[0] < r[1] && r[1] < r[2] && w[0] < w[1] && w[1] < w[2], "stride, drops_at, let_go_at in order: {r:?} {w:?}");
+        assert_eq!((LEVELS, PEAKS), (0, BANDS), "the shader finds the levels at 0 and the peaks at bands");
     }
 
     /// The breath fed `bass` in the bass bands and `treble` in the rest at

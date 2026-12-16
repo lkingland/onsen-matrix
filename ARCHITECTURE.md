@@ -248,8 +248,9 @@ lasts longer and glows brighter than a treble one (`weight`), a peak that
 lands high leaves a brighter, whiter drop than one that lands low (`loud`),
 and a drop lights the bar's characters it falls through. When the sound
 stops, the bars let go as they stood: each character falls at its own
-moment and fades, so the band rains away; the sound returning brings them
-back. On a bass hit the band brightens a little and settles (`breath`).
+moment and fades, so the band rains away; the sound returning, and
+staying a third of a second (a fade crosses the gate again and again),
+brings them back. On a bass hit the band brightens a little and settles (`breath`).
 
 The band is centred on the canvas, its bottom edge the canvas's. Displays
 of unequal height show the top of the canvas (`rect` in `host.rs`), so a

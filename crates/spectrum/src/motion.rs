@@ -420,7 +420,7 @@ mod tests {
         let mut m = Motion::default();
         let mut t = 0.0;
         let mut hits = 0;
-        let mut step = |m: &mut Motion, t: &mut f32, dt: f32, target: f32, listening: bool| {
+        let step = |m: &mut Motion, t: &mut f32, dt: f32, target: f32, listening: bool| {
             *t += dt;
             m.update(*t, &[target], true, listening);
             u32::from(m.hits()[0] > 0.0)

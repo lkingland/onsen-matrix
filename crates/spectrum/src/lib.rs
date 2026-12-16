@@ -155,6 +155,14 @@ struct Latest {
     starts: u32,
 }
 
+impl Latest {
+    /// Bands of nothing: no levels, no sound.
+    fn quiet(&mut self) {
+        self.raw.levels.fill(0.0);
+        self.raw.signal = false;
+    }
+}
+
 enum Control {
     Listen(bool),
     Stop,
@@ -383,8 +391,7 @@ fn publish(capture: &Capture, latest: &Mutex<Latest>) {
     let mut l = lock(latest);
     (l.child, l.starts) = (child, capture.starts);
     if child.is_none() && l.raw.signal {
-        l.raw.levels.fill(0.0);
-        l.raw.signal = false;
+        l.quiet();
     }
 }
 
@@ -397,6 +404,5 @@ fn stop(feed: &mut Feed, latest: &Mutex<Latest>) {
     }
     let mut l = lock(latest);
     l.child = None;
-    l.raw.levels.fill(0.0);
-    l.raw.signal = false;
+    l.quiet();
 }

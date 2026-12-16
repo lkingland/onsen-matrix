@@ -69,7 +69,9 @@ out over two of silence. The motion is the same at any frame rate.
 
 A read also says which peaks landed since the last (`Frame::hits`: a peak
 that was carried up and that the level has turned down from, at the height
-it was thrown to, at most once a hold and none below 0.1 high), and
+it was thrown to, at most once a hold, none below 0.1 high, and only after
+the level climbed to it 0.05 from its lowest since the band last landed, so
+a held note lands at its onset and not on every wobble), and
 whether there is sound now (`Frame::sound`: listening, and the latest
 analysis passed the gate), whose fall is the moment the music stops. A
 capture child that exits leaves bands of nothing behind it, not what it

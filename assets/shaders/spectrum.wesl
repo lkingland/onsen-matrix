@@ -252,7 +252,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   let last = f32(params.bands - 1u);
   let drops = params.drops_at;
   var fall = vec3<f32>(0.0);
-  for (var b = u32(ceil(lo * last)); b < params.bands && f32(b) < hi * last; b++) {
+  // The bands whose centres the column's span holds, the highest one in the
+  // last column.
+  for (var b = u32(ceil(lo * last)); b < params.bands && (f32(b) < hi * last || (hi >= 1.0 && b == params.bands - 1u)); b++) {
     for (var k = 0u; k < params.slots; k++) {
       let at = drops + (b * params.slots + k) * params.stride;
       let opacity = frame[at + SLOT_OPACITY];
