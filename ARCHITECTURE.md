@@ -231,7 +231,10 @@ the panel is in. The cells' lattice slides `drift` cells either way over
 while each column's height follows the frequencies under it, so the shape
 holds still as the lattice moves. `layout = "mirror"` puts the low notes in
 the centre. A column at full height keeps its head, and its cap, in the
-top row.
+top row. The bars fade toward the bottom, to 15% in the bottom row, and the
+band's ends fade a column at a time, to 15% at the outermost, so it blends
+into the rain rather than showing its edges; the heads and caps keep their
+glow except at the ends.
 
 The band is centred on the canvas, its bottom edge the canvas's. Displays
 of unequal height show the top of the canvas (`rect` in `host.rs`), so a

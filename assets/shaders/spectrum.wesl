@@ -42,7 +42,8 @@ const TAIL: f32 = 3.0;           // cells over which the body fades, e-folds
 const BOTTOM: f32 = 0.15;        // the opacity of a bar's cells in the bottom row
 const CAP: f32 = 1.4;            // the peak cap
 const CAP_WHITE: f32 = 0.6;
-const EDGE: f32 = 3.0;           // cells over which the band's ends fade out
+const EDGE: f32 = 4.0;           // columns over which the band's ends fade out
+const EDGE_LOW: f32 = 0.05;      // the opacity of the outermost whole column, about 15% on screen
 const TOP_SOFT: f32 = 0.6;       // cells over which the band's top fades in
 
 struct Vertex {
@@ -171,10 +172,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   var col = tube(code, uv, px, globals.time);
   col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), white);
 
-  // The band's ends fade out and its top fades in, so it does not end in a
-  // ruled line.
-  let x = px.x - params.rect.x;
-  let edges = smoothstep(0.0, EDGE * cell, x) * smoothstep(0.0, EDGE * cell, width - x);
+  // The band's ends fade out, a column at a time, so it blends into the
+  // rain rather than ending in a ruled line: each column's opacity is set
+  // by how far its centre is from the nearer end, full EDGE columns in and
+  // falling by the same factor each column out to EDGE_LOW at the outermost
+  // whole one. A column the slide carries partly past the end thins on to
+  // nothing as it goes, so no character is cut off bright. Heads and caps
+  // fade with their columns.
+  let centre = (f32(column) + 0.5) * cell + params.offset;
+  let inward = min(centre, width - centre) / cell;
+  let edges = pow(EDGE_LOW, 1.0 - clamp((inward - 0.5) / EDGE, 0.0, 1.0)) * clamp(inward + 0.5, 0.0, 1.0);
+  // And its top fades in.
   let top = smoothstep(0.0, TOP_SOFT * cell, px.y - params.rect.y);
 
   // Light, additive, alpha 0, as the rain's: nothing here hides anything.

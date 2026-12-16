@@ -13,7 +13,7 @@ band:  nine tenths of the light above bloom's haze (HAZE of 255) is
        is brighter than 8 of 255. With --tone, the brightest column is
        within a cell of where that frequency maps to. With --size, the lit
        region is the band's height within a cell, and its width within
-       1 + EDGE cells (the ends fade over EDGE cells, so the lit width
+       1 + EDGE cells (the ends fade over EDGE columns, so the lit width
        reads short by up to that).
 black: no pixel brighter than 1 of 255.
 still: a run of snapshots of one tone, taken close together while the
@@ -30,7 +30,7 @@ still: a run of snapshots of one tone, taken close together while the
        of a cell at that speed).
 
 The --tone and still checks assume layout = "rise" (low notes on the
-left). W, H and R are the [spectrum] width, height and rows (defaults 0.3,
+left). W, H and R are the [spectrum] width, height and rows (defaults 0.32,
 0.139, 12). F_LO, F_HI and EDGE are copies of the crate's and the shader's
 constants (crates/spectrum/src/analysis.rs, assets/shaders/spectrum.wesl);
 change them together. Reads the PNG through ImageMagick. Exits 1 if any
@@ -41,7 +41,7 @@ import subprocess
 import sys
 
 F_LO, F_HI = 40.0, 16000.0  # the bands' range: analysis.rs F_LO, F_HI
-EDGE = 3.0                  # cells over which the band's ends fade: spectrum.wesl EDGE
+EDGE = 4.0                  # columns over which the band's ends fade: spectrum.wesl EDGE
 HAZE = 2                    # bloom's faint wash, wide and at most this bright
 
 results = []
@@ -89,7 +89,7 @@ def brightest(sums):
 
 def options(argv, known):
     """The paths, and the options with their defaults; unknown ones are a usage error."""
-    opts = {"width": 0.3, "height": 0.139, "rows": 12.0, "tone": None, "size": False}
+    opts = {"width": 0.32, "height": 0.139, "rows": 12.0, "tone": None, "size": False}
     paths, it = [], iter(argv)
     for a in it:
         if not a.startswith("--"):
@@ -149,7 +149,7 @@ def check_band(path, o):
         got_w = lit[-1] - lit[0] + 1 if lit else 0
         got_h = lit_rows[-1] - lit_rows[0] + 1 if lit_rows else 0
         want_w, want_h = right - left, bottom - top
-        check("width", lit and abs(got_w - want_w) <= (1 + EDGE) * cell, f"lit {got_w} px, the band {want_w:.0f} (ends fade over {EDGE:g} cells of {cell:.1f})")
+        check("width", lit and abs(got_w - want_w) <= (1 + EDGE) * cell, f"lit {got_w} px, the band {want_w:.0f} (ends fade over {EDGE:g} columns of {cell:.1f})")
         check("height", lit_rows and abs(got_h - want_h) <= cell, f"lit {got_h} px, the band {want_h:.0f}, a cell {cell:.1f}")
 
 
