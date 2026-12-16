@@ -50,7 +50,6 @@ impl Plugin for SpectrumPlugin {
 pub struct SpectrumParams {
     pub rect: Vec4,   // the band in canvas pixels: left, top, right, bottom (y down)
     pub ndc: Vec4,    // the same in clip space: left, bottom, right, top (y up)
-    pub now: f32,     // seconds
     pub bright: f32,  // brightness, presence and the duck, together
     pub rows: f32,    // cells in a column
     pub cell: f32,    // a cell's side, in canvas pixels
@@ -116,7 +115,13 @@ fn start(mut commands: Commands, cfg: Res<Config>) {
     if !cfg.spectrum.show {
         return;
     }
-    let synth = std::env::var("ONSEN_MATRIX_SPECTRUM").ok().and_then(|v| parse_synth(&v));
+    let synth = std::env::var("ONSEN_MATRIX_SPECTRUM").ok().and_then(|v| {
+        let synth = parse_synth(&v);
+        if synth.is_none() {
+            warn!("spectrum: ONSEN_MATRIX_SPECTRUM={v:?} is not tone=HZ, sweep, pink or silence; showing the speakers");
+        }
+        synth
+    });
     let source = synth.map_or(Source::Capture, Source::Synth);
     let settings = Settings { bands: BANDS, tilt: cfg.spectrum.tilt, range: cfg.spectrum.range };
     match Analyzer::start(settings, source) {
@@ -180,7 +185,6 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
     if let Some(mut material) = materials.get_mut(&band.material) {
         let s = &cfg.spectrum;
         let p = &mut material.params;
-        p.now = now;
         p.bright = brightness(s.brightness, frame.presence, playing.panel, s.duck);
         p.offset = slide(now, s.drift, s.drift_period) * p.cell;
     }
@@ -257,6 +261,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_test_sounds_are_named_as_the_docs_say() {
+        assert_eq!(parse_synth("tone=1000"), Some(Synth::Tone(1000.0)));
+        assert_eq!(parse_synth("sweep"), Some(Synth::Sweep));
+        assert_eq!(parse_synth("pink"), Some(Synth::Pink));
+        assert_eq!(parse_synth("silence"), Some(Synth::Silence));
+        for wrong in ["", "tone=", "tone=loud", "Pink", "1000"] {
+            assert_eq!(parse_synth(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
     fn the_band_dims_with_the_panel_and_follows_the_music() {
         assert_eq!(brightness(0.6, 1.0, 0.0, 0.75), 0.6);
         assert!((brightness(0.6, 1.0, 1.0, 0.75) - 0.15).abs() < 1e-6, "to 1 - duck while the panel is in");
@@ -293,7 +308,7 @@ mod tests {
         // Today's canvas: three 4K displays side by side.
         let g = Geometry::new(UVec2::new(11520, 2160), 0.2, 0.139, 12);
         assert!((g.rect.z - g.rect.x - 2304.0).abs() < 0.5, "a fifth of the width: {:?}", g.rect);
-        assert!((g.rect.x + g.rect.z) / 2.0 - 5760.0 < 0.5, "centred");
+        assert!(((g.rect.x + g.rect.z) / 2.0 - 5760.0).abs() < 0.5, "centred");
         assert!((g.rect.w - g.rect.y - 300.24).abs() < 0.5, "{:?}", g.rect);
         assert_eq!(g.rect.w, 2160.0, "its bottom is the canvas's");
         assert!((g.cell - 25.02).abs() < 0.01);

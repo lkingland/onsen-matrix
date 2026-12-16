@@ -10,6 +10,8 @@
 // slides slowly left and right under a frequency axis that stays put, so no
 // pixel is always lit.
 
+// The rain's clock, so the band's scanlines and characters keep its time.
+import bevy_pbr::render::mesh_view_bindings::globals;
 // The atlas, its bindings (0 and 1) and the tube look, shared with the rain.
 import super::tube::{tube};
 
@@ -17,7 +19,6 @@ import super::tube::{tube};
 struct Params {
   rect: vec4<f32>,  // the band in canvas pixels: left, top, right, bottom (y down)
   ndc: vec4<f32>,   // the same in clip space: left, bottom, right, top (y up)
-  now: f32,         // seconds
   bright: f32,      // brightness, presence and the duck, together
   rows: f32,        // cells in a column
   cell: f32,        // a cell's side, in canvas pixels
@@ -132,17 +133,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   let peak = span(params.bands, lo, hi) * params.rows;
 
   // How bright this cell is: the head, the body beneath it, the cap above.
-  let head = floor(level);
+  // Full scale (a level of exactly `rows`, where the loudest band rests)
+  // keeps its head, and its cap, in the top row.
+  let top_row = params.rows - 1.0;
+  let head = min(floor(level), top_row);
   var bright = 0.0;
   var white = 0.0;
   if (row < head) {
     bright = BODY_FLOOR + (BODY - BODY_FLOOR) * exp(-(head - 1.0 - row) / TAIL);
   } else if (row == head) {
     // Lit by how much of the cell the level covers, so the bar moves smoothly.
-    bright = HEAD * (level - head);
+    bright = HEAD * min(level - head, 1.0);
     white = HEAD_WHITE;
   }
-  let cap = floor(peak);
+  let cap = min(floor(peak), top_row);
   if (row == cap && cap > head && peak > 0.5) {
     bright = CAP;
     white = CAP_WHITE;
@@ -156,10 +160,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   let n = arrayLength(&text);
   let seed = hash(u32(column + 100000));
   let phase = f32(hash(seed) % 1000u) / 1000.0 * params.tick;
-  let step = u32(floor((params.now + phase) / params.tick));
+  let step = u32(floor((globals.time + phase) / params.tick));
   let code = text[(seed + u32(row) + step) % n];
 
-  var col = tube(code, uv, px, params.now);
+  var col = tube(code, uv, px, globals.time);
   col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), white);
 
   // The band's ends fade out and its top fades in, so it does not end in a

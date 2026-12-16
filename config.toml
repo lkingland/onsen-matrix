@@ -40,7 +40,7 @@ scan = 8            # times real time an arrow held down scans through the track
 scan_max = 20       # what it climbs to over the first seconds of the hold
 
 [spectrum]
-show = true         # while music plays, its spectrum at the bottom centre, in the rain's dim green
+show = true         # while music plays, its spectrum at the bottom centre, in the rain's dim green; with [media] show = false it listens for the whole run
 width = 0.2         # its width, as a fraction of the picture's (every display side by side)
 height = 0.139      # its height, as a fraction of the picture's
 rows = 12           # cells in a column; a cell is square, so this sets their size

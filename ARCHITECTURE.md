@@ -221,14 +221,22 @@ weighs them, and the bands show `range` dB below a ceiling that follows the
 loudest. Each band rises fast and falls slower, and a peak cap holds above
 it, then drops. The crate's README has the numbers.
 
-It listens while a player says it is playing and for five seconds after;
-with no session bus, for the whole run. Nothing is captured before. The
+It listens while a player says it is playing and for five seconds after.
+With nothing to say so (no session bus, or `[media] show = false`, which
+stops the watching too), it listens for the whole run and the sound alone
+decides. Nothing is captured before. The
 band fades in with the music and out with it, and dims to `1 - duck` while
 the panel is in. The cells' lattice slides `drift` cells either way over
 `drift_period` seconds, so no pixel of a display is always the one lit,
 while each column's height follows the frequencies under it, so the shape
 holds still as the lattice moves. `layout = "mirror"` puts the low notes in
-the centre.
+the centre. A column at full height keeps its head, and its cap, in the
+top row.
+
+The band is centred on the canvas, its bottom edge the canvas's. Displays
+of unequal height show the top of the canvas (`rect` in `host.rs`), so a
+centre display shorter than the others would cut the band off; that is
+not handled.
 
 `[spectrum]` in the config: `show`, `width` and `height` (fractions of the
 picture's), `rows` (cells in a column, so their size), `brightness`,
