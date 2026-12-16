@@ -43,8 +43,9 @@ fn mono(frame: &[u8]) -> f32 {
     (left + right) / 2.0
 }
 
-/// The bytes `pw-record` would write for these stereo frames: used by the
-/// synthetic sources and the tests.
+/// The bytes `pw-record` would write for these stereo frames, for the
+/// tests.
+#[cfg(test)]
 pub fn encode(frames: impl IntoIterator<Item = (f32, f32)>) -> Vec<u8> {
     let mut out = Vec::new();
     for (l, r) in frames {

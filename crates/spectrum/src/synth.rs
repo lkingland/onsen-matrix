@@ -1,7 +1,7 @@
 //! Synthetic sound, made in real time: for working on the picture with no
 //! music, and for checking it against a known input.
 
-use crate::analysis::RATE;
+use crate::analysis::{F_HI, F_LO, RATE};
 
 /// A sound to make in place of the capture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,7 +52,7 @@ impl Generator {
             let s = match self.synth {
                 Synth::Tone(hz) => self.sine(hz),
                 Synth::Sweep => {
-                    let (lo, hi) = (40f32.ln(), 16_000f32.ln());
+                    let (lo, hi) = (F_LO.ln(), F_HI.ln());
                     let hz = (lo + (hi - lo) * (t % SWEEP) / SWEEP).exp();
                     self.sine(hz)
                 }

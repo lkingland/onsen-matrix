@@ -28,25 +28,26 @@
 
 #![warn(missing_docs)]
 
-pub mod analysis;
+mod analysis;
 mod capture;
-pub mod frames;
-pub mod motion;
+mod frames;
+mod motion;
 mod synth;
+#[cfg(test)]
+mod tests;
 
-pub use capture::Spawn;
 pub use synth::Synth;
 
 use std::fmt;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use analysis::{Analysis, HOP, RATE, Raw};
-use capture::{Capture, Got};
+use capture::{Capture, Spawn};
 use frames::Frames;
 use motion::Motion;
 use synth::Generator;
@@ -83,8 +84,13 @@ pub enum Source {
     /// it comes. Reads block, so [`Analyzer::listen`] and dropping wait
     /// for the next read to return.
     Reader(Box<dyn Read + Send>),
-    /// A command in place of `pw-record`, with its own backoff: for tests.
-    #[doc(hidden)]
+}
+
+/// What the worker is started on: a [`Source`], or, in the tests, a
+/// stand-in command for `pw-record` with a backoff of its own.
+enum Input {
+    Source(Source),
+    #[cfg(test)]
     Command(Spawn),
 }
 
@@ -94,7 +100,6 @@ impl fmt::Debug for Source {
             Source::Capture => f.write_str("Capture"),
             Source::Synth(s) => write!(f, "Synth({s:?})"),
             Source::Reader(_) => f.write_str("Reader"),
-            Source::Command(s) => write!(f, "Command({s:?})"),
         }
     }
 }
@@ -139,8 +144,9 @@ impl std::error::Error for Error {
 struct Latest {
     raw: Raw,
     generation: u64,
+    /// The capture child, and how many have been started.
     child: Option<u32>,
-    started: Vec<Instant>,
+    starts: u32,
 }
 
 enum Control {
@@ -173,6 +179,10 @@ impl Analyzer {
     /// thread to be had; a capture that cannot start is a warning in the log
     /// and bands of nothing.
     pub fn start(settings: Settings, source: Source) -> Result<Self, Error> {
+        Self::launch(settings, Input::Source(source))
+    }
+
+    fn launch(settings: Settings, input: Input) -> Result<Self, Error> {
         let bands = settings.bands.max(1);
         let latest = Arc::new(Mutex::new(Latest {
             raw: Raw {
@@ -185,7 +195,7 @@ impl Analyzer {
         let shared = Arc::clone(&latest);
         let worker = std::thread::Builder::new()
             .name("spectrum".into())
-            .spawn(move || work(settings, source, rx, shared))
+            .spawn(move || work(settings, input, rx, shared))
             .map_err(Error::Thread)?;
         Ok(Self {
             latest,
@@ -234,15 +244,15 @@ impl Analyzer {
     }
 
     /// The capture child's process id, while there is one.
-    #[doc(hidden)]
-    pub fn child(&self) -> Option<u32> {
+    #[cfg(test)]
+    fn child(&self) -> Option<u32> {
         lock(&self.latest).child
     }
 
-    /// When each capture child was started.
-    #[doc(hidden)]
-    pub fn started(&self) -> Vec<Instant> {
-        lock(&self.latest).started.clone()
+    /// How many capture children have been started.
+    #[cfg(test)]
+    fn starts(&self) -> u32 {
+        lock(&self.latest).starts
     }
 }
 
@@ -272,20 +282,21 @@ fn lock(latest: &Mutex<Latest>) -> MutexGuard<'_, Latest> {
 
 /// The feed the worker reads from.
 enum Feed {
-    Capture(Capture, Frames),
+    Capture(Capture),
     Synth(Generator, Option<Instant>),
     Reader(Box<dyn Read + Send>, Frames, bool),
 }
 
 /// The worker: waits to be told to listen, then reads, analyses and
 /// publishes until told otherwise.
-fn work(settings: Settings, source: Source, rx: Receiver<Control>, latest: Arc<Mutex<Latest>>) {
+fn work(settings: Settings, input: Input, rx: Receiver<Control>, latest: Arc<Mutex<Latest>>) {
     let mut analysis = Analysis::new(settings.bands, settings.tilt, settings.range);
-    let mut feed = match source {
-        Source::Capture => Feed::Capture(Capture::new(Spawn::pw_record()), Frames::default()),
-        Source::Command(spawn) => Feed::Capture(Capture::new(spawn), Frames::default()),
-        Source::Synth(synth) => Feed::Synth(Generator::new(synth), None),
-        Source::Reader(reader) => Feed::Reader(reader, Frames::default(), false),
+    let mut feed = match input {
+        Input::Source(Source::Capture) => Feed::Capture(Capture::new(Spawn::pw_record())),
+        Input::Source(Source::Synth(synth)) => Feed::Synth(Generator::new(synth), None),
+        Input::Source(Source::Reader(reader)) => Feed::Reader(reader, Frames::default(), false),
+        #[cfg(test)]
+        Input::Command(spawn) => Feed::Capture(Capture::new(spawn)),
     };
     let mut on = false;
     let mut bytes = vec![0u8; 16 * 1024];
@@ -299,11 +310,7 @@ fn work(settings: Settings, source: Source, rx: Receiver<Control>, latest: Arc<M
                 Err(TryRecvError::Disconnected) => Some(Control::Stop),
             }
         } else {
-            match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(word) => Some(word),
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => Some(Control::Stop),
-            }
+            Some(rx.recv().unwrap_or(Control::Stop))
         };
         match word {
             Some(Control::Stop) => {
@@ -322,17 +329,11 @@ fn work(settings: Settings, source: Source, rx: Receiver<Control>, latest: Arc<M
 
         mono.clear();
         match &mut feed {
-            Feed::Capture(capture, frames) => {
+            Feed::Capture(capture) => {
                 capture.ensure();
-                {
-                    let mut l = lock(&latest);
-                    l.child = capture.pid();
-                    l.started.clone_from(&capture.started);
-                }
-                if let Got::Bytes(n) = capture.read(&mut bytes) {
-                    frames.push(&bytes[..n], &mut mono);
-                }
-                lock(&latest).child = capture.pid();
+                publish(capture, &latest);
+                capture.read(&mut bytes, &mut mono);
+                publish(capture, &latest);
             }
             Feed::Synth(generator, next) => {
                 // A hop's worth every hop's time, on the wall clock.
@@ -365,10 +366,19 @@ fn work(settings: Settings, source: Source, rx: Receiver<Control>, latest: Arc<M
     }
 }
 
+/// Says which child is up and how many have been, when that changes.
+fn publish(capture: &Capture, latest: &Mutex<Latest>) {
+    let (child, starts) = (capture.pid(), capture.starts);
+    let mut l = lock(latest);
+    if (l.child, l.starts) != (child, starts) {
+        (l.child, l.starts) = (child, starts);
+    }
+}
+
 /// Stops the feed and leaves bands of nothing behind it.
 fn stop(feed: &mut Feed, latest: &Mutex<Latest>) {
     match feed {
-        Feed::Capture(capture, _) => capture.stop(),
+        Feed::Capture(capture) => capture.stop(),
         Feed::Synth(_, next) => *next = None,
         Feed::Reader(..) => {}
     }

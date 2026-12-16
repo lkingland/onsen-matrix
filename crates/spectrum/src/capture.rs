@@ -9,7 +9,11 @@
 //!
 //! A child that exits on its own (PipeWire restarted, say) is started again
 //! after a backoff that doubles from a second to thirty, and starts again
-//! from a second once a child has delivered sound.
+//! from a second once a child has delivered sound. The first exit of a
+//! streak is a warning with its status; the sound coming back is said too.
+//!
+//! The bytes are framed here, one carry per child: a partial frame left by
+//! a child that died belongs to no other child's stream.
 
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
@@ -18,9 +22,11 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::frames::Frames;
+
 /// What to run, and how long to wait before running it again.
 #[derive(Debug, Clone)]
-pub struct Spawn {
+pub(crate) struct Spawn {
     /// The program, found on PATH.
     pub program: OsString,
     /// Its arguments.
@@ -71,16 +77,13 @@ pub struct Capture {
     next: Option<Instant>,
     /// The program is not there: off for the run.
     missing: bool,
-    /// When each child was started: for the tests, through the analyzer.
-    pub(crate) started: Vec<Instant>,
-}
-
-/// What one read got.
-pub enum Got {
-    /// This many bytes.
-    Bytes(usize),
-    /// Nothing yet, or no child to read.
-    Nothing,
+    /// A child has exited since sound last came: the warning is said.
+    failing: bool,
+    /// The partial frame the current child's last read ended in.
+    frames: Frames,
+    /// Children started, and tries at starting one.
+    pub(crate) starts: u32,
+    pub(crate) attempts: u32,
 }
 
 impl Capture {
@@ -93,7 +96,10 @@ impl Capture {
             backoff,
             next: None,
             missing: false,
-            started: Vec::new(),
+            failing: false,
+            frames: Frames::default(),
+            starts: 0,
+            attempts: 0,
         }
     }
 
@@ -107,24 +113,23 @@ impl Capture {
         if self.child.is_some() || self.missing || self.next.is_some_and(|at| Instant::now() < at) {
             return;
         }
+        self.attempts += 1;
         match self.start() {
             Ok(child) => {
-                self.started.push(Instant::now());
+                self.starts += 1;
                 self.child = Some(child);
+                self.frames = Frames::default();
                 self.next = None;
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 log::warn!(
                     "spectrum: no {} on PATH, so no spectrum this run",
-                    self.spawn.program.to_string_lossy()
+                    self.program()
                 );
                 self.missing = true;
             }
             Err(e) => {
-                log::warn!(
-                    "spectrum: could not start {}: {e}",
-                    self.spawn.program.to_string_lossy()
-                );
+                log::warn!("spectrum: could not start {}: {e}", self.program());
                 self.schedule_restart();
             }
         }
@@ -166,16 +171,18 @@ impl Capture {
         self.backoff = self.spawn.first;
     }
 
-    /// Waits up to [`POLL`] for the child's sound and reads what is there
-    /// into `buf`. A child that has exited is reaped and its restart
-    /// scheduled.
-    pub fn read(&mut self, buf: &mut [u8]) -> Got {
+    /// Waits up to [`POLL`] for the child's sound and appends what is
+    /// there to `out` as mono samples, using `buf` for the bytes. A child
+    /// that has exited is reaped and its restart scheduled.
+    pub fn read(&mut self, buf: &mut [u8], out: &mut Vec<f32>) {
         let Some(child) = self.child.as_mut() else {
             std::thread::sleep(POLL);
-            return Got::Nothing;
+            return;
         };
         let Some(stdout) = child.stdout.as_mut() else {
-            return Got::Nothing;
+            // Never: stdout is piped at the spawn. Reap rather than spin.
+            self.reap();
+            return;
         };
         let mut fd = libc::pollfd {
             fd: stdout.as_raw_fd(),
@@ -184,24 +191,55 @@ impl Capture {
         };
         // SAFETY: one valid pollfd, for the length given.
         let ready = unsafe { libc::poll(&mut fd, 1, POLL.as_millis() as libc::c_int) };
-        if ready <= 0 {
-            return Got::Nothing;
+        if ready == 0
+            || (ready < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted)
+        {
+            return;
+        }
+        if ready < 0 {
+            self.reap();
+            return;
         }
         match stdout.read(buf) {
-            Ok(0) | Err(_) => {
-                // The child exited, or its pipe broke: reap it, try again later.
-                if let Some(mut child) = self.child.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                self.schedule_restart();
-                Got::Nothing
-            }
+            // The child exited, or its pipe broke: reap it, try again later.
+            Ok(0) | Err(_) => self.reap(),
             Ok(n) => {
                 self.backoff = self.spawn.first;
-                Got::Bytes(n)
+                if self.failing {
+                    self.failing = false;
+                    log::info!("spectrum: {} is delivering sound again", self.program());
+                }
+                self.frames.push(&buf[..n], out);
             }
         }
+    }
+
+    /// The child is gone or broken: kill and wait for it, say so if it is
+    /// the first of a streak, and schedule the next.
+    fn reap(&mut self) {
+        let status = self.child.take().map(|mut child| {
+            let _ = child.kill();
+            child.wait()
+        });
+        let wait = self.backoff;
+        self.schedule_restart();
+        if !self.failing {
+            self.failing = true;
+            let how = match status {
+                Some(Ok(status)) => status.to_string(),
+                Some(Err(e)) => format!("could not be waited for: {e}"),
+                None => "is gone".into(),
+            };
+            log::warn!(
+                "spectrum: {} stopped ({how}); starting it again in {wait:?}, doubling to {:?}",
+                self.program(),
+                self.spawn.max
+            );
+        }
+    }
+
+    fn program(&self) -> std::borrow::Cow<'_, str> {
+        self.spawn.program.to_string_lossy()
     }
 
     fn schedule_restart(&mut self) {

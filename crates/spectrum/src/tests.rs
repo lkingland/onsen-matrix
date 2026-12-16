@@ -1,13 +1,15 @@
 //! The analyzer whole: a source in, a frame out, and the child it keeps
-//! (a stand-in command for `pw-record`, so no sound server is needed).
+//! (a stand-in command for `pw-record`, so no sound server is needed); and
+//! the capture's own life, child by child.
 
 use std::io::{BufRead, BufReader, Cursor};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use spectrum::analysis::{Bands, RATE};
-use spectrum::frames::encode;
-use spectrum::{Analyzer, Frame, Settings, Source, Spawn};
+use crate::analysis::{Bands, RATE};
+use crate::capture::{Capture, Spawn};
+use crate::frames::encode;
+use crate::{Analyzer, Frame, Input, Settings, Source};
 
 /// Polls `test` every 10 ms for up to `seconds`.
 fn within(seconds: f32, mut test: impl FnMut() -> bool) -> bool {
@@ -34,6 +36,30 @@ fn stand_in(script: &str, first_ms: u64, max_ms: u64) -> Spawn {
         first: Duration::from_millis(first_ms),
         max: Duration::from_millis(max_ms),
     }
+}
+
+/// An analyzer on a stand-in command.
+fn on_command(spawn: Spawn) -> Analyzer {
+    Analyzer::launch(Settings::default(), Input::Command(spawn)).unwrap()
+}
+
+/// When the analyzer's count of children moves, for `seconds` or until
+/// there have been `count`.
+fn start_times(analyzer: &Analyzer, count: u32, seconds: f32) -> Vec<Instant> {
+    let (end, mut seen, mut times) = (
+        Instant::now() + Duration::from_secs_f32(seconds),
+        0,
+        Vec::new(),
+    );
+    while Instant::now() < end && seen < count {
+        let starts = analyzer.starts();
+        if starts != seen {
+            seen = starts;
+            times.push(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    times
 }
 
 fn tone_bytes(hz: f32, seconds: f32) -> Vec<u8> {
@@ -95,30 +121,18 @@ fn silence_through_the_worker_shows_nothing() {
 
 #[test]
 fn nothing_is_captured_until_asked() {
-    let analyzer = Analyzer::start(
-        Settings::default(),
-        Source::Command(stand_in("exec sleep 30", 10, 10)),
-    )
-    .unwrap();
+    let analyzer = on_command(stand_in("exec sleep 30", 10, 10));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(analyzer.child(), None);
-    assert!(analyzer.started().is_empty());
+    assert_eq!(analyzer.starts(), 0);
 }
 
 #[test]
 fn a_child_that_exits_is_started_again_after_the_backoff() {
-    let analyzer = Analyzer::start(
-        Settings::default(),
-        Source::Command(stand_in("exit 0", 100, 400)),
-    )
-    .unwrap();
+    let analyzer = on_command(stand_in("exit 0", 100, 400));
     analyzer.listen(true);
-    assert!(
-        within(3.0, || analyzer.started().len() >= 5),
-        "{} starts",
-        analyzer.started().len()
-    );
-    let started = analyzer.started();
+    let started = start_times(&analyzer, 5, 3.0);
+    assert_eq!(started.len(), 5, "five starts in three seconds");
     let gaps: Vec<f32> = started
         .windows(2)
         .map(|w| (w[1] - w[0]).as_secs_f32())
@@ -132,11 +146,7 @@ fn a_child_that_exits_is_started_again_after_the_backoff() {
 
 #[test]
 fn dropping_the_analyzer_leaves_no_child() {
-    let analyzer = Analyzer::start(
-        Settings::default(),
-        Source::Command(stand_in("exec sleep 30", 10, 10)),
-    )
-    .unwrap();
+    let analyzer = on_command(stand_in("exec sleep 30", 10, 10));
     analyzer.listen(true);
     assert!(within(3.0, || analyzer.child().is_some()));
     let pid = analyzer.child().unwrap();
@@ -147,16 +157,12 @@ fn dropping_the_analyzer_leaves_no_child() {
 
 #[test]
 fn listening_off_stops_the_child_and_on_twice_starts_one() {
-    let analyzer = Analyzer::start(
-        Settings::default(),
-        Source::Command(stand_in("exec sleep 30", 10, 10)),
-    )
-    .unwrap();
+    let analyzer = on_command(stand_in("exec sleep 30", 10, 10));
     analyzer.listen(true);
     analyzer.listen(true);
     assert!(within(3.0, || analyzer.child().is_some()));
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(analyzer.started().len(), 1, "on twice is one child");
+    assert_eq!(analyzer.starts(), 1, "on twice is one child");
     let first = analyzer.child().unwrap();
 
     analyzer.listen(false);
@@ -166,7 +172,7 @@ fn listening_off_stops_the_child_and_on_twice_starts_one() {
     analyzer.listen(true);
     assert!(within(3.0, || analyzer.child().is_some()));
     assert_ne!(analyzer.child(), Some(first));
-    assert_eq!(analyzer.started().len(), 2);
+    assert_eq!(analyzer.starts(), 2);
 }
 
 /// The death signal, from outside: a helper process (this test binary,
@@ -178,7 +184,7 @@ fn a_killed_program_takes_its_child_with_it() {
     let mut helper = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "helper_holds_a_child",
+            "tests::helper_holds_a_child",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -214,13 +220,105 @@ fn helper_holds_a_child() {
     if std::env::var_os("SPECTRUM_DEATH_HELPER").is_none() {
         return;
     }
-    let analyzer = Analyzer::start(
-        Settings::default(),
-        Source::Command(stand_in("exec sleep 30", 10, 10)),
-    )
-    .unwrap();
+    let analyzer = on_command(stand_in("exec sleep 30", 10, 10));
     analyzer.listen(true);
     assert!(within(3.0, || analyzer.child().is_some()));
     println!("CHILD {}", analyzer.child().unwrap());
     std::thread::sleep(Duration::from_secs(30));
+}
+
+/// Reads from `capture` until `want` samples have come, or `seconds` pass.
+fn samples(capture: &mut Capture, want: usize, seconds: f32) -> Vec<f32> {
+    let (end, mut buf, mut out) = (
+        Instant::now() + Duration::from_secs_f32(seconds),
+        vec![0u8; 4096],
+        Vec::new(),
+    );
+    while Instant::now() < end && out.len() < want {
+        capture.ensure();
+        capture.read(&mut buf, &mut out);
+    }
+    out
+}
+
+/// A directory of the test's own, under the system's temporary one.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("spectrum-{name}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_child_that_dies_mid_frame_leaves_the_next_one_aligned() {
+    // The first child writes three bytes and dies; the second writes whole
+    // frames. They must come out as written, not shifted by three bytes.
+    let dir = scratch("carry");
+    let frames: Vec<(f32, f32)> = (0..64)
+        .map(|i| (i as f32 / 64.0, -(i as f32) / 128.0))
+        .collect();
+    let want: Vec<f32> = frames.iter().map(|(l, r)| (l + r) / 2.0).collect();
+    std::fs::write(dir.join("frames"), encode(frames)).unwrap();
+    let script = format!(
+        "cd '{}' && if [ -e once ]; then cat frames; exec sleep 30; else : > once; printf abc; fi",
+        dir.display()
+    );
+    let mut capture = Capture::new(stand_in(&script, 10, 10));
+    let got = samples(&mut capture, want.len(), 5.0);
+    capture.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(capture.starts, 2, "the second child wrote them");
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_missing_program_is_tried_once_for_the_run() {
+    let mut capture = Capture::new(Spawn {
+        program: "spectrum-test-no-such-program".into(),
+        args: Vec::new(),
+        first: Duration::from_millis(1),
+        max: Duration::from_millis(1),
+    });
+    capture.ensure();
+    capture.ensure();
+    capture.stop(); // off and on again
+    std::thread::sleep(Duration::from_millis(5));
+    capture.ensure();
+    assert_eq!((capture.attempts, capture.starts), (1, 0));
+}
+
+#[test]
+fn a_child_that_delivered_sound_is_started_again_soon() {
+    // Each child writes a frame and exits: sound came, so the wait before
+    // the next stays at the first, never doubling.
+    let mut capture = Capture::new(stand_in("printf 12345678", 200, 5000));
+    let (end, mut buf, mut out, mut seen, mut times) = (
+        Instant::now() + Duration::from_millis(1300),
+        vec![0u8; 64],
+        Vec::new(),
+        0,
+        Vec::new(),
+    );
+    while Instant::now() < end {
+        capture.ensure();
+        if capture.starts != seen {
+            seen = capture.starts;
+            times.push(Instant::now());
+        }
+        capture.read(&mut buf, &mut out);
+    }
+    capture.stop();
+    let gaps: Vec<f32> = times
+        .windows(2)
+        .map(|w| (w[1] - w[0]).as_secs_f32())
+        .collect();
+    assert!(gaps.len() >= 4, "gaps {gaps:?}");
+    assert!(
+        gaps.iter().all(|&g| (0.19..0.32).contains(&g)),
+        "gaps {gaps:?}"
+    );
+    assert!(!out.is_empty(), "the frames came through");
 }

@@ -64,7 +64,7 @@ impl Bands {
                 if count > 1 {
                     (lo + step * i as f32).exp()
                 } else {
-                    (lo * hi).sqrt().exp()
+                    ((lo + hi) / 2.0).exp()
                 }
             })
             .collect();
@@ -76,11 +76,6 @@ impl Bands {
     /// How many bands.
     pub fn len(&self) -> usize {
         self.centres.len()
-    }
-
-    /// Never: there is always at least one band.
-    pub fn is_empty(&self) -> bool {
-        self.centres.is_empty()
     }
 }
 
@@ -189,11 +184,6 @@ impl Analysis {
             short: Spectrum::new(&mut planner, SHORT),
             ceiling: CEIL_MIN,
         }
-    }
-
-    /// The bands this analysis reads.
-    pub fn bands(&self) -> &Bands {
-        &self.bands
     }
 
     /// Takes mono samples; every [`HOP`] of them, analyses the last
@@ -311,6 +301,50 @@ pub(crate) mod tests {
             assert!(e.0 < e.1);
         }
         assert_eq!(Bands::new(0).len(), 1, "at least one band");
+        let one = Bands::new(1);
+        assert!(
+            (one.centres[0] - 800.0).abs() < 1.0,
+            "one band sits mid-range: {:?}",
+            one.centres
+        );
+        assert!(
+            (one.edges[0].0 - F_LO).abs() < 0.1 && (one.edges[0].1 - F_HI).abs() < 5.0,
+            "and spans it: {:?}",
+            one.edges
+        );
+    }
+
+    #[test]
+    fn the_ceiling_comes_down_to_a_quieter_passage_slowly() {
+        let mut a = Analysis::new(96, 4.5, 40.0);
+        let band = band_of(&Bands::new(96), 1000.0);
+        last(&mut a, &tone(1000.0, 1.0, 2.0));
+        // 20 dB down: half height at first, then the ceiling falls
+        // CEIL_FALL dB a second until the tone is full height again.
+        let soon = last(&mut a, &tone(1000.0, 0.1, 1.0)).levels[band];
+        assert!(
+            (0.5..0.65).contains(&soon),
+            "a second after the drop: {soon}"
+        );
+        let later = last(&mut a, &tone(1000.0, 0.1, 4.0)).levels[band];
+        assert!((0.83..0.92).contains(&later), "five seconds after: {later}");
+        let settled = last(&mut a, &tone(1000.0, 0.1, 3.0)).levels[band];
+        assert!(settled > 0.99, "eight seconds after: {settled}");
+    }
+
+    #[test]
+    fn a_quiet_passage_is_not_blown_up_to_full_height() {
+        // -50 dB: above the gate, below the lowest ceiling (CEIL_MIN, -40),
+        // so it shows 10 dB down from the top of a 40 dB range.
+        let mut a = Analysis::new(96, 4.5, 40.0);
+        let band = band_of(&Bands::new(96), 1000.0);
+        let raw = last(&mut a, &tone(1000.0, 10f32.powf(-50.0 / 20.0), 2.0));
+        assert!(raw.signal);
+        assert!(
+            (raw.levels[band] - 0.75).abs() < 0.05,
+            "{}",
+            raw.levels[band]
+        );
     }
 
     #[test]
@@ -319,7 +353,7 @@ pub(crate) mod tests {
         for (hz, near) in [(60.0, 5), (1000.0, 2), (10_000.0, 2)] {
             let mut a = Analysis::new(96, 4.5, 40.0);
             let raw = last(&mut a, &tone(hz, 1.0, 1.0));
-            let band = band_of(a.bands(), hz);
+            let band = band_of(&a.bands, hz);
             assert_eq!(
                 loudest(&raw.levels),
                 band,
@@ -330,7 +364,7 @@ pub(crate) mod tests {
                     assert!(
                         l < 0.25,
                         "{hz} Hz: band {i} ({} Hz) reads {l}",
-                        a.bands().centres[i]
+                        a.bands.centres[i]
                     );
                 }
             }
@@ -403,8 +437,8 @@ pub(crate) mod tests {
         let mix: Vec<f32> = lo.iter().zip(&hi).map(|(x, y)| x + y).collect();
         let raw = last(&mut a, &mix);
         let (bl, bh) = (
-            raw.levels[band_of(a.bands(), 62.5)],
-            raw.levels[band_of(a.bands(), 16_000.0 * 0.999)],
+            raw.levels[band_of(&a.bands, 62.5)],
+            raw.levels[band_of(&a.bands, 16_000.0 * 0.999)],
         );
         let want = 2.0 * 4.0 * 4.5 / 40.0;
         assert!(bh > bl, "the treble above the bass: {bh} vs {bl}");
