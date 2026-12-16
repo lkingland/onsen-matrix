@@ -198,7 +198,7 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
     }
     band.drops.write(now, Fall { speed: s.fall, fade: s.fade, weight: s.weight, loud: s.loud }, &mut band.written);
     band.data.extend_from_slice(&band.written);
-    band.let_go.update(now, frame.sound, &frame.levels);
+    band.let_go.update(now, frame.sound, &frame.levels, frame.presence);
     band.let_go.write(&mut band.written);
     band.written.resize(BANDS, 0.0);
     band.data.extend_from_slice(&band.written);
@@ -211,7 +211,7 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
         let s = &cfg.spectrum;
         let p = &mut material.params;
         p.bright = brightness(s.brightness, frame.presence, playing.panel, s.duck) * band.breath.update(now, &frame.levels, s.breath);
-        p.steady = brightness(s.brightness, 1.0, playing.panel, s.duck);
+        p.steady = brightness(s.brightness, band.let_go.presence(), playing.panel, s.duck);
         p.since = band.let_go.since(now);
         p.offset = slide(now, s.drift, s.drift_period) * p.cell;
     }
@@ -398,11 +398,17 @@ struct LetGo {
     /// The bars as they let go; empty while they stand.
     levels: Vec<f32>,
     at: f32,
+    /// The presence they stood at as they let go.
+    presence: f32,
+    /// The presence at the last update.
+    last: f32,
     sounding: bool,
 }
 
 impl LetGo {
-    fn update(&mut self, now: f32, sound: bool, levels: &[f32]) {
+    /// Moves to `now`: whether there is sound, each band's level, and how
+    /// much the band shows (the presence).
+    fn update(&mut self, now: f32, sound: bool, levels: &[f32], presence: f32) {
         self.held.resize(levels.len(), (0.0, now));
         for (held, &level) in self.held.iter_mut().zip(levels) {
             if level >= held.0 || now - held.1 > HOLD {
@@ -414,10 +420,19 @@ impl LetGo {
         } else if self.sounding {
             self.levels = self.held.iter().map(|h| h.0).collect();
             self.at = now;
+            self.presence = self.last;
         } else if !self.levels.is_empty() && now - self.at > LET_GO_LIFE {
             self.levels.clear();
         }
         self.sounding = sound;
+        self.last = presence;
+    }
+
+    /// The presence the bars stood at as they let go: their brightness as
+    /// they fall, so a band that had faded in only partway does not jump to
+    /// full, and the fade-out that follows does not swallow them.
+    fn presence(&self) -> f32 {
+        self.presence
     }
 
     /// Seconds since the bars let go; -1 while they stand.
@@ -610,7 +625,7 @@ mod tests {
     fn feed(g: &mut LetGo, from: f32, to: f32, level: f32, sound: bool) {
         let mut t = from;
         while t < to {
-            g.update(t, sound, &[level; 4]);
+            g.update(t, sound, &[level; 4], 1.0);
             t += 1.0 / 60.0;
         }
     }
@@ -633,7 +648,7 @@ mod tests {
         feed(&mut g, 0.0, 1.0, 0.8, true);
         // The bars sink a little before the silence is heard.
         feed(&mut g, 1.0, 1.15, 0.3, true);
-        g.update(1.15, false, &[0.25; 4]);
+        g.update(1.15, false, &[0.25; 4], 1.0);
         assert_eq!(g.since(1.65), 0.5);
         let mut out = Vec::new();
         g.write(&mut out);
@@ -642,9 +657,20 @@ mod tests {
         let mut g = LetGo::default();
         feed(&mut g, 0.0, 1.0, 0.8, true);
         feed(&mut g, 1.0, 2.0, 0.3, true);
-        g.update(2.0, false, &[0.3; 4]);
+        g.update(2.0, false, &[0.3; 4], 1.0);
         g.write(&mut out);
         assert_eq!(out, vec![0.3; 4]);
+    }
+
+    #[test]
+    fn the_bars_let_go_as_bright_as_they_stood() {
+        // A short sound: the band had faded in only partway, and lets go
+        // at the brightness it was last drawn at, not at full.
+        let mut g = LetGo::default();
+        g.update(0.0, true, &[0.6; 4], 0.4);
+        g.update(0.2, false, &[0.5; 4], 0.39);
+        g.update(0.5, false, &[0.0; 4], 0.25);
+        assert_eq!(g.presence(), 0.4);
     }
 
     #[test]
@@ -653,7 +679,7 @@ mod tests {
         feed(&mut g, 0.0, 1.0, 0.8, true);
         feed(&mut g, 1.0, 1.5, 0.0, false);
         assert!(g.since(1.5) > 0.0);
-        g.update(1.5, true, &[0.5; 4]);
+        g.update(1.5, true, &[0.5; 4], 1.0);
         assert_eq!(g.since(1.5), -1.0, "the music is back");
         feed(&mut g, 1.5, 2.0, 0.8, true);
         feed(&mut g, 2.0, 2.0 + LET_GO_LIFE + 0.1, 0.0, false);
