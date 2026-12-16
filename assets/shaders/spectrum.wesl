@@ -39,6 +39,7 @@ const HEAD_WHITE: f32 = 0.35;    // and pulled toward white as one is
 const BODY: f32 = 0.5;           // the cell under the head
 const BODY_FLOOR: f32 = 0.08;    // the bottom of a tall bar
 const TAIL: f32 = 3.0;           // cells over which the body fades, e-folds
+const BOTTOM: f32 = 0.15;        // the opacity of a bar's cells in the bottom row
 const CAP: f32 = 1.4;            // the peak cap
 const CAP_WHITE: f32 = 0.6;
 const EDGE: f32 = 3.0;           // cells over which the band's ends fade out
@@ -141,6 +142,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   var white = 0.0;
   if (row < head) {
     bright = BODY_FLOOR + (BODY - BODY_FLOOR) * exp(-(head - 1.0 - row) / TAIL);
+    // And fades out toward the bottom of the band: by the same factor each
+    // row down, from full in the top row to BOTTOM in the bottom one. The
+    // head and the cap keep their glow wherever they are.
+    bright *= pow(BOTTOM, 1.0 - row / max(top_row, 1.0));
   } else if (row == head) {
     // Lit by how much of the cell the level covers, so the bar moves smoothly.
     bright = HEAD * min(level - head, 1.0);
