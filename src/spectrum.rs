@@ -380,8 +380,9 @@ const BREATH_OUT: f32 = 0.4;
 struct Breath {
     slow: Option<f32>,
     last: f32,
-    /// When the last hit came, and how hard, 0 to 1.
-    hit: Option<(f32, f32)>,
+    /// When the last hit came, how hard (0 to 1), and how far out the
+    /// breath was then, which it rises from.
+    hit: Option<(f32, f32, f32)>,
     armed: bool,
 }
 
@@ -392,7 +393,8 @@ impl Breath {
         let slow = *self.slow.get_or_insert(bass);
         let rise = bass - slow;
         if rise > KICK && self.armed {
-            self.hit = Some((now, (rise / (2.0 * KICK)).min(1.0)));
+            let from = self.out(now);
+            self.hit = Some((now, (rise / (2.0 * KICK)).min(1.0).max(from), from));
             self.armed = false;
         } else if rise < KICK / 2.0 {
             self.armed = true;
@@ -400,9 +402,15 @@ impl Breath {
         let dt = (now - self.last).max(0.0);
         self.last = now;
         self.slow = Some(slow + (bass - slow) * (1.0 - (-dt / BASS_SLOW).exp()));
-        let Some((at, hard)) = self.hit else { return 1.0 };
+        1.0 + breath.max(0.0) * self.out(now)
+    }
+
+    /// How far out the breath is at `now`, 0 to 1: up from where it was to
+    /// the hit's strength over BREATH_IN, then settling over BREATH_OUT.
+    fn out(&self, now: f32) -> f32 {
+        let Some((at, hard, from)) = self.hit else { return 0.0 };
         let t = now - at;
-        1.0 + breath.max(0.0) * hard * (t / BREATH_IN).min(1.0) * (-(t - BREATH_IN).max(0.0) / BREATH_OUT).exp()
+        (from + (hard - from) * (t / BREATH_IN).min(1.0)) * (-(t - BREATH_IN).max(0.0) / BREATH_OUT).exp()
     }
 }
 
@@ -662,6 +670,30 @@ mod tests {
         breathe(&mut b, 0.0, 2.0, 0.3, 0.3);
         let soft = breathe(&mut b, 2.0, 2.2, 0.5, 0.3);
         assert!(soft > 1.03 && soft < most, "{soft}");
+    }
+
+    #[test]
+    fn a_second_hit_lifts_from_where_the_first_left_it_never_dipping() {
+        let mut b = Breath::default();
+        breathe(&mut b, 0.0, 2.0, 0.3, 0.3);
+        breathe(&mut b, 2.0, 2.1, 0.8, 0.3);
+        // The bass sinks back under its average, then hits again while the
+        // first breath is still out.
+        breathe(&mut b, 2.1, 2.3, 0.3, 0.3);
+        let mut levels = vec![0.3; BANDS];
+        let mut last = b.update(2.3, &levels, 0.1);
+        levels[..BASS].fill(0.9);
+        // Through the hit and the breath's rising, after which it settles.
+        let mut t = 2.3;
+        while t + 1.0 / 60.0 < 2.3 + 1.0 / 60.0 + BREATH_IN {
+            t += 1.0 / 60.0;
+            let now = b.update(t, &levels, 0.1);
+            // At most a frame's settling (about 0.002 here), never back
+            // toward rest.
+            assert!(now >= last - 0.003, "no dip: {last} then {now} at {t}");
+            last = now;
+        }
+        assert!(last > 1.08, "and up toward a full breath: {last}");
     }
 
     #[test]
