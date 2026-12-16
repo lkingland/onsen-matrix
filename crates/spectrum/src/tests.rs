@@ -98,6 +98,7 @@ fn a_tone_read_through_the_worker_lights_its_band() {
     assert_eq!(loudest, want);
     assert!(frame.levels[want] > 0.9);
     assert_eq!(frame.presence, 1.0);
+    assert!(frame.sound, "there is sound");
 }
 
 #[test]
@@ -117,6 +118,25 @@ fn silence_through_the_worker_shows_nothing() {
     }
     assert!(frame.levels.iter().all(|&l| l == 0.0));
     assert_eq!(frame.presence, 0.0);
+    assert!(!frame.sound, "there is none");
+}
+
+#[test]
+fn a_pulse_is_pink_noise_then_silence_by_turns() {
+    let mut g = crate::synth::Generator::new(crate::Synth::Pulse);
+    let mut out = Vec::new();
+    let second = RATE as usize;
+    g.fill(10 * second, &mut out);
+    let loud = |from: f32, to: f32| {
+        out[(from * RATE) as usize..(to * RATE) as usize]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    assert!(loud(0.0, 6.0) > 0.05, "sound for six seconds");
+    assert_eq!(loud(6.0, 10.0), 0.0, "then four of silence");
+    out.clear();
+    g.fill(second, &mut out);
+    assert!(out.iter().any(|s| *s != 0.0), "then sound again");
 }
 
 #[test]

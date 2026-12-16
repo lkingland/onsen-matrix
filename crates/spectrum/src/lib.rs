@@ -117,6 +117,9 @@ pub struct Frame {
     /// How much to show it all, 0 to 1: in with the music, out with the
     /// silence.
     pub presence: f32,
+    /// Whether there is sound now: listening, and the latest analysis
+    /// passed the gate. Its fall is the moment the music stops.
+    pub sound: bool,
 }
 
 /// What can go wrong.
@@ -240,6 +243,7 @@ impl Analyzer {
         frame.hits.clear();
         frame.hits.extend_from_slice(self.motion.hits());
         frame.presence = self.motion.presence();
+        frame.sound = self.raw.signal && listening;
     }
 
     /// A counter that moves with every analysis, a hundred a second while

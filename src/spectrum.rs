@@ -58,6 +58,8 @@ pub struct SpectrumParams {
     pub bands: u32,   // levels in the frame, then as many peaks
     pub mirror: u32,  // 0 rise, 1 mirror
     pub slots: u32,   // drops a band, after the peaks in the frame
+    pub since: f32,   // seconds since the bars let go, the music having stopped; -1, not
+    pub steady: f32,  // brightness and the duck, without the presence: the letting go's
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -109,11 +111,12 @@ struct Band {
     data: Vec<f32>,
     drops: Drops,
     written: Vec<f32>,
+    let_go: LetGo,
 }
 
-/// The frame buffer's length: the levels, the peaks, then STRIDE floats
-/// for each drop slot.
-const FRAME: usize = 2 * BANDS + BANDS * SLOTS * STRIDE;
+/// The frame buffer's length: the levels, the peaks, STRIDE floats for
+/// each drop slot, then the bars as they let go.
+const FRAME: usize = 2 * BANDS + BANDS * SLOTS * STRIDE + BANDS;
 
 /// Starts the analyzer: the capture, or the synthetic sound named by
 /// `ONSEN_MATRIX_SPECTRUM` (`tone=HZ`, `sweep`, `pink`, `silence`). Failure
@@ -125,7 +128,7 @@ fn start(mut commands: Commands, cfg: Res<Config>) {
     let synth = std::env::var("ONSEN_MATRIX_SPECTRUM").ok().and_then(|v| {
         let synth = parse_synth(&v);
         if synth.is_none() {
-            warn!("spectrum: ONSEN_MATRIX_SPECTRUM={v:?} is not tone=HZ, sweep, pink or silence; showing the speakers");
+            warn!("spectrum: ONSEN_MATRIX_SPECTRUM={v:?} is not tone=HZ, sweep, pink, pulse or silence; showing the speakers");
         }
         synth
     });
@@ -142,6 +145,7 @@ fn parse_synth(v: &str) -> Option<Synth> {
         "sweep" => Some(Synth::Sweep),
         "pink" => Some(Synth::Pink),
         "silence" => Some(Synth::Silence),
+        "pulse" => Some(Synth::Pulse),
         _ => v.strip_prefix("tone=").and_then(|hz| hz.parse().ok()).map(Synth::Tone),
     }
 }
@@ -168,7 +172,7 @@ fn spawn_band(mut commands: Commands, cfg: Res<Config>, canvas: Option<Res<Canva
     };
     let material = materials.add(SpectrumMaterial { atlas: rain.atlas.clone(), frame: buffer.clone(), text: rain.text_buffer.clone(), params });
     commands.spawn((Mesh3d(meshes.add(quad())), MeshMaterial3d(material.clone()), Transform::default(), NoFrustumCulling));
-    commands.insert_resource(Band { material, buffer, data, drops: Drops::new(BANDS), written: Vec::new() });
+    commands.insert_resource(Band { material, buffer, data, drops: Drops::new(BANDS), written: Vec::new(), let_go: LetGo::default() });
 }
 
 /// Once a frame: listen or not, read the bands, and send them and the look
@@ -193,6 +197,10 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
     }
     band.drops.write(now, Fall { speed: s.fall, fade: s.fade, weight: s.weight, loud: s.loud }, &mut band.written);
     band.data.extend_from_slice(&band.written);
+    band.let_go.update(now, frame.sound, &frame.levels);
+    band.let_go.write(&mut band.written);
+    band.written.resize(BANDS, 0.0);
+    band.data.extend_from_slice(&band.written);
     band.data.resize(FRAME, 0.0);
     if let Some(mut buffer) = buffers.get_mut(&band.buffer) {
         buffer.clear();
@@ -202,6 +210,8 @@ fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut liste
         let s = &cfg.spectrum;
         let p = &mut material.params;
         p.bright = brightness(s.brightness, frame.presence, playing.panel, s.duck);
+        p.steady = brightness(s.brightness, 1.0, playing.panel, s.duck);
+        p.since = band.let_go.since(now);
         p.offset = slide(now, s.drift, s.drift_period) * p.cell;
     }
 }
@@ -322,6 +332,57 @@ impl Drops {
                 out.extend_from_slice(&[0.0; STRIDE]);
             }
         }
+    }
+}
+
+/// Seconds a bar's level is held as it falls, so the bars let go as they
+/// stood before the silence was heard, not as they had sunk by then.
+const HOLD: f32 = 0.3;
+/// Seconds after letting go that the bars are gone: fallen and faded.
+const LET_GO_LIFE: f32 = 4.0;
+
+/// The bars letting go when the music stops: each band's level held a
+/// moment, and when the sound falls silent, those levels, which the shader
+/// lets fall cell by cell and fade, as rain, while the live bars stay
+/// hidden. The sound returning brings the live bars back.
+#[derive(Debug, Default)]
+struct LetGo {
+    /// Each band's highest level in the last HOLD seconds, and when.
+    held: Vec<(f32, f32)>,
+    /// The bars as they let go; empty while they stand.
+    levels: Vec<f32>,
+    at: f32,
+    sounding: bool,
+}
+
+impl LetGo {
+    fn update(&mut self, now: f32, sound: bool, levels: &[f32]) {
+        self.held.resize(levels.len(), (0.0, now));
+        for (held, &level) in self.held.iter_mut().zip(levels) {
+            if level >= held.0 || now - held.1 > HOLD {
+                *held = (level, now);
+            }
+        }
+        if sound {
+            self.levels.clear();
+        } else if self.sounding {
+            self.levels = self.held.iter().map(|h| h.0).collect();
+            self.at = now;
+        } else if !self.levels.is_empty() && now - self.at > LET_GO_LIFE {
+            self.levels.clear();
+        }
+        self.sounding = sound;
+    }
+
+    /// Seconds since the bars let go; -1 while they stand.
+    fn since(&self, now: f32) -> f32 {
+        if self.levels.is_empty() { -1.0 } else { now - self.at }
+    }
+
+    /// The bars as they let go, a level a band; zeros while they stand.
+    fn write(&self, out: &mut Vec<f32>) {
+        out.clear();
+        out.extend(self.held.iter().enumerate().map(|(i, _)| self.levels.get(i).copied().unwrap_or(0.0)));
     }
 }
 
@@ -447,6 +508,61 @@ mod tests {
         assert_eq!((out[2 * SLOTS * STRIDE + 3], out[2 * SLOTS * STRIDE + 6]), (1.0, 0.0));
     }
 
+    /// The let-go fed `level` in every band at 60 a second from `from` to
+    /// `to`, with or without sound.
+    fn feed(g: &mut LetGo, from: f32, to: f32, level: f32, sound: bool) {
+        let mut t = from;
+        while t < to {
+            g.update(t, sound, &[level; 4]);
+            t += 1.0 / 60.0;
+        }
+    }
+
+    #[test]
+    fn nothing_lets_go_while_the_music_plays_or_before_it_ever_has() {
+        let mut g = LetGo::default();
+        feed(&mut g, 0.0, 2.0, 0.0, false);
+        assert_eq!(g.since(2.0), -1.0, "never sounded");
+        feed(&mut g, 2.0, 4.0, 0.8, true);
+        assert_eq!(g.since(4.0), -1.0, "sounding");
+        let mut out = Vec::new();
+        g.write(&mut out);
+        assert_eq!(out, vec![0.0; 4]);
+    }
+
+    #[test]
+    fn when_the_music_stops_the_bars_let_go_as_they_stood_a_moment_before() {
+        let mut g = LetGo::default();
+        feed(&mut g, 0.0, 1.0, 0.8, true);
+        // The bars sink a little before the silence is heard.
+        feed(&mut g, 1.0, 1.15, 0.3, true);
+        g.update(1.15, false, &[0.25; 4]);
+        assert_eq!(g.since(1.65), 0.5);
+        let mut out = Vec::new();
+        g.write(&mut out);
+        assert_eq!(out, vec![0.8; 4], "the bars as they were");
+        // A level held longer ago than HOLD is not kept.
+        let mut g = LetGo::default();
+        feed(&mut g, 0.0, 1.0, 0.8, true);
+        feed(&mut g, 1.0, 2.0, 0.3, true);
+        g.update(2.0, false, &[0.3; 4]);
+        g.write(&mut out);
+        assert_eq!(out, vec![0.3; 4]);
+    }
+
+    #[test]
+    fn the_bars_come_back_when_the_music_does_and_are_gone_after_a_while() {
+        let mut g = LetGo::default();
+        feed(&mut g, 0.0, 1.0, 0.8, true);
+        feed(&mut g, 1.0, 1.5, 0.0, false);
+        assert!(g.since(1.5) > 0.0);
+        g.update(1.5, true, &[0.5; 4]);
+        assert_eq!(g.since(1.5), -1.0, "the music is back");
+        feed(&mut g, 1.5, 2.0, 0.8, true);
+        feed(&mut g, 2.0, 2.0 + LET_GO_LIFE + 0.1, 0.0, false);
+        assert_eq!(g.since(2.0 + LET_GO_LIFE + 0.1), -1.0, "fallen and faded");
+    }
+
     #[test]
     fn a_column_reads_on_through_the_text_drop_after_drop() {
         let mut d = Drops::new(4);
@@ -523,6 +639,7 @@ mod tests {
         assert_eq!(parse_synth("sweep"), Some(Synth::Sweep));
         assert_eq!(parse_synth("pink"), Some(Synth::Pink));
         assert_eq!(parse_synth("silence"), Some(Synth::Silence));
+        assert_eq!(parse_synth("pulse"), Some(Synth::Pulse));
         for wrong in ["", "tone=", "tone=loud", "Pink", "1000"] {
             assert_eq!(parse_synth(wrong), None, "{wrong:?}");
         }

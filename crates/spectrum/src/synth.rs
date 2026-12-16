@@ -15,7 +15,14 @@ pub enum Synth {
     Pink,
     /// Nothing.
     Silence,
+    /// Pink noise for six seconds, then four of silence, again and again:
+    /// the music stopping and starting.
+    Pulse,
 }
+
+/// A pulse's sound and its silence, in seconds.
+const PULSE_ON: f32 = 6.0;
+const PULSE_OFF: f32 = 4.0;
 
 /// How long one sweep takes, in seconds.
 const SWEEP: f32 = 8.0;
@@ -58,6 +65,14 @@ impl Generator {
                 }
                 Synth::Pink => self.pink(),
                 Synth::Silence => 0.0,
+                Synth::Pulse => {
+                    let noise = self.pink();
+                    if t % (PULSE_ON + PULSE_OFF) < PULSE_ON {
+                        noise
+                    } else {
+                        0.0
+                    }
+                }
             };
             out.push(s);
         }

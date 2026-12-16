@@ -27,6 +27,8 @@ struct Params {
   bands: u32,       // levels in the frame, then as many peaks
   mirror: u32,      // 0 rise (low on the left), 1 mirror (low in the centre)
   slots: u32,       // drops a band, after the peaks, STRIDE floats each (src/spectrum.rs)
+  since: f32,       // seconds since the bars let go, the music having stopped; -1, not
+  steady: f32,      // brightness and the duck, without the presence: the letting go's
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> frame: array<f32>;
@@ -55,6 +57,10 @@ const STRIDE: u32 = 8u;          // floats a drop slot takes: height, opacity, s
 const TRAIL: u32 = 4u;           // cells of trail a drop leaves above it, at most
 const TRAIL_BRIGHT: f32 = 0.65;  // a trail cell as the drop left it, of the drop's brightness
 const TRAIL_FADE: f32 = 0.6;     // seconds over which a trail cell fades, e-folds
+const LET_GO_SCATTER: f32 = 0.8; // seconds over which a stopped bar's cells let go, each at its own moment
+const LET_GO_SPEED: f32 = 1.0;   // rows a second a cell falls as it lets go
+const LET_GO_G: f32 = 6.0;       // and its fall's speeding up, rows a second a second
+const LET_GO_FADE: f32 = 1.0;    // seconds over which it fades, e-folds
 const DROP_SOFT: f32 = 0.15;     // the fraction of a cell over which a lone character's light tapers to its edges
 
 struct Vertex {
@@ -104,6 +110,31 @@ fn lone(code: u32, uv: vec2<f32>, px: vec2<f32>, white: f32) -> vec3<f32> {
   return c * window.x * window.y;
 }
 
+// A body cell's brightness, `row` under a head in `head`: bright under the
+// head and dimmer down the body, and fading out toward the bottom of the
+// band, so the bar dissolves before it reaches the floor and the drops
+// falling through it hold the eye: GONE_MIX of the way from a gentle fade
+// (the same factor each row down, to BOTTOM in the bottom row) to one that
+// reaches nothing GONE rows above the bottom, easing down by GONE_CURVE.
+// Full in the top row. The head and the cap keep their glow wherever they
+// are.
+fn body(row: f32, head: f32) -> f32 {
+  let top_row = params.rows - 1.0;
+  let bright = BODY_FLOOR + (BODY - BODY_FLOOR) * exp(-(head - 1.0 - row) / TAIL);
+  let gentle = pow(BOTTOM, 1.0 - row / max(top_row, 1.0));
+  let rise = clamp((row - GONE + 1.0) / max(top_row - GONE + 1.0, 1.0), 0.0, 1.0);
+  return bright * mix(gentle, pow(rise, GONE_CURVE), GONE_MIX);
+}
+
+// A body cell's character: each column reads the text upward from a place
+// of its own, and reads on every tick, as a fading glyph does.
+fn character(column: i32, row: f32) -> u32 {
+  let seed = hash(u32(column + 100000));
+  let phase = f32(hash(seed) % 1000u) / 1000.0 * params.tick;
+  let step = u32(floor((globals.time + phase) / params.tick));
+  return text[(seed + u32(row) + step) % arrayLength(&text)];
+}
+
 // The largest level or peak across a column's span, `lo` to `hi` along the
 // frequency axis (0 to 1): the curve at both edges and every band between.
 // A column that covers several bands shows the loudest of them, so a narrow
@@ -123,7 +154,7 @@ fn span(base: u32, lo: f32, hi: f32) -> f32 {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   // Nothing playing, or nothing yet: nothing to draw, and nothing to pay.
-  if (params.bright <= 0.0) {
+  if (params.bright <= 0.0 && params.since < 0.0) {
     discard;
   }
   let px = in.position.xy;
@@ -162,18 +193,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   let head = min(floor(level), top_row);
   var bright = 0.0;
   var white = 0.0;
-  if (row < head) {
-    bright = BODY_FLOOR + (BODY - BODY_FLOOR) * exp(-(head - 1.0 - row) / TAIL);
-    // And fades out toward the bottom of the band, so the bar dissolves
-    // before it reaches the floor and the drops falling through it hold the
-    // eye: GONE_MIX of the way from a gentle fade (the same factor each row
-    // down, to BOTTOM in the bottom row) to one that reaches nothing GONE
-    // rows above the bottom, easing down by GONE_CURVE. Full in the top
-    // row. The head and the cap keep their glow wherever they are.
-    let gentle = pow(BOTTOM, 1.0 - row / max(top_row, 1.0));
-    let rise = clamp((row - GONE + 1.0) / max(top_row - GONE + 1.0, 1.0), 0.0, 1.0);
-    bright *= mix(gentle, pow(rise, GONE_CURVE), GONE_MIX);
-  } else if (row == head) {
+  // Once the bars have let go, the live ones stand hidden, sinking.
+  let standing = params.since < 0.0;
+  if (row < head && standing) {
+    bright = body(row, head);
+  } else if (row == head && standing) {
     // Lit by how much of the cell the level covers, so the bar moves smoothly.
     bright = HEAD * min(level - head, 1.0);
     white = HEAD_WHITE;
@@ -192,16 +216,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     white = CAP_WHITE;
   }
 
-  // The character: each column reads the text upward from a place of its
-  // own, and reads on every tick, as a fading glyph does.
   let n = arrayLength(&text);
   var col = vec3<f32>(0.0);
   if (bright > 0.0) {
-    let seed = hash(u32(column + 100000));
-    let phase = f32(hash(seed) % 1000u) / 1000.0 * params.tick;
-    let step = u32(floor((globals.time + phase) / params.tick));
-    let code = text[(seed + u32(row) + step) % n];
-    col = tube(code, uv, px, globals.time);
+    col = tube(character(column, row), uv, px, globals.time);
     col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), white) * bright;
   }
 
@@ -243,7 +261,33 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
       }
     }
   }
-  if (all(col <= vec3<f32>(0.0))) {
+  // The bars letting go, the music having stopped: each cell of them as
+  // they stood lets go at a moment of its own, falls, speeding up, and
+  // fades, so the band rains away. Cells only fall, so the ones that can
+  // be here are this row's and those above it.
+  var gone = vec3<f32>(0.0);
+  if (params.since >= 0.0) {
+    let level = span(drops + params.bands * params.slots * STRIDE, lo, hi) * params.rows;
+    let head = min(floor(level), top_row);
+    for (var r = row; r <= head; r += 1.0) {
+      let wait = f32(hash(u32(column + 100000) * 31u + u32(r)) % 1000u) / 1000.0 * LET_GO_SCATTER;
+      let t = max(params.since - wait, 0.0);
+      let y = r - LET_GO_SPEED * t - 0.5 * LET_GO_G * t * t;
+      let into = up - y;
+      if (into < 0.0 || into >= 1.0) {
+        continue;
+      }
+      var b = body(r, head);
+      var w = 0.0;
+      if (r == head) {
+        b = HEAD * min(level - head, 1.0);
+        w = HEAD_WHITE;
+      }
+      let low = pow(BOTTOM, clamp((r - y) / max(top_row, 1.0), 0.0, 1.0));
+      gone += lone(character(column, r), vec2<f32>(uv.x, 1.0 - into), px, w) * b * exp(-t / LET_GO_FADE) * low;
+    }
+  }
+  if (all(col + gone <= vec3<f32>(0.0))) {
     discard;
   }
   // The band's ends fade out, a column at a time, so it blends into the
@@ -260,5 +304,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   let top = smoothstep(0.0, TOP_SOFT * cell, px.y - params.rect.y);
 
   // Light, additive, alpha 0, as the rain's: nothing here hides anything.
-  return vec4<f32>(col * edges * top * params.bright, 0.0);
+  return vec4<f32>((col * params.bright + gone * params.steady) * edges * top, 0.0);
 }
