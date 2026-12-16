@@ -196,7 +196,7 @@ fn spawn_band(mut commands: Commands, cfg: Res<Config>, canvas: Option<Res<Canva
     };
     let material = materials.add(SpectrumMaterial { atlas: rain.atlas.clone(), frame: buffer.clone(), text: rain.text_buffer.clone(), params });
     commands.spawn((Mesh3d(meshes.add(quad())), MeshMaterial3d(material.clone()), Transform::default(), NoFrustumCulling));
-    commands.insert_resource(Band { material, buffer, data, drops: Drops::new(BANDS), written: Vec::new(), gone: Vec::new(), let_go: LetGo::default(), breath: Breath::default() });
+    commands.insert_resource(Band { material, buffer, data, drops: Drops::new(BANDS, rain.text.len()), written: Vec::new(), gone: Vec::new(), let_go: LetGo::default(), breath: Breath::default() });
 }
 
 /// Once a frame: listen or not, read the bands, and send them and the look
@@ -281,9 +281,6 @@ const SLOT_WHITE: usize = 6;
 /// Characters between where one band's column starts reading the text and
 /// the next's, so each reads its own passage.
 const PASSAGE: u32 = 997;
-/// Where a column's place in the text wraps: below f32's exact integers,
-/// and a seam in the reading once in many hours.
-const TEXT_WRAP: u32 = 1 << 24;
 /// Drops a band can have falling at once; a busy band reuses its oldest.
 pub const SLOTS: usize = 6;
 /// A drop fainter than this is gone.
@@ -301,6 +298,8 @@ struct Drops {
     /// Where each band's column is in the text: the next drop reads on
     /// from here, a character for each row it falls through.
     read: Vec<u32>,
+    /// The text's length, where a column's place wraps to its start.
+    text: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -316,8 +315,10 @@ struct Drop {
 }
 
 impl Drops {
-    fn new(bands: usize) -> Self {
-        Self { drops: vec![Drop::default(); bands * SLOTS], next: vec![0; bands], read: (0..bands as u32).map(|b| b * PASSAGE).collect() }
+    /// Room for `bands`, their columns reading a text of `text` characters.
+    fn new(bands: usize, text: usize) -> Self {
+        let text = text.max(1) as u32;
+        Self { drops: vec![Drop::default(); bands * SLOTS], next: vec![0; bands], read: (0..bands as u32).map(|b| b * PASSAGE % text).collect(), text }
     }
 
     /// Starts a drop for every band whose peak landed (`hits`, a height 0
@@ -331,7 +332,7 @@ impl Drops {
             self.next[b] = (slot + 1) % SLOTS;
             let top = (h * rows).floor().min(rows - 1.0);
             let at = self.read[b];
-            self.read[b] = (at + top as u32 + 1) % TEXT_WRAP;
+            self.read[b] = (at + top as u32 + 1) % self.text;
             self.drops[b * SLOTS + slot] = Drop { top, height: h.min(1.0), born: now, at, live: true };
         }
     }
@@ -555,7 +556,7 @@ mod tests {
 
     #[test]
     fn a_landed_peak_drops_a_character_that_falls_and_fades() {
-        let mut d = Drops::new(4);
+        let mut d = Drops::new(4, 100_000);
         d.update(1.0, &hit(2, 0.5), 12.0);
         assert_eq!(shown(&d, 1.0, 2.0, 1.0, 2), vec![(6.0, 1.0)], "from the cap's row, at full");
         let later = shown(&d, 2.0, 2.0, 1.0, 2);
@@ -567,7 +568,7 @@ mod tests {
 
     #[test]
     fn a_bass_drop_falls_slower_lasts_longer_and_glows_brighter_than_a_treble_one() {
-        let mut d = Drops::new(4);
+        let mut d = Drops::new(4, 100_000);
         let mut hits = vec![0.0; 4];
         (hits[0], hits[3]) = (0.75, 0.75);
         d.update(0.0, &hits, 12.0);
@@ -589,7 +590,7 @@ mod tests {
 
     #[test]
     fn a_loud_landing_leaves_a_brighter_whiter_drop_than_a_quiet_one() {
-        let mut d = Drops::new(4);
+        let mut d = Drops::new(4, 100_000);
         let mut hits = vec![0.0; 4];
         (hits[1], hits[2]) = (0.9, 0.2);
         d.update(0.0, &hits, 12.0);
@@ -779,7 +780,7 @@ mod tests {
 
     #[test]
     fn a_column_reads_on_through_the_text_drop_after_drop() {
-        let mut d = Drops::new(4);
+        let mut d = Drops::new(4, 100_000);
         let fall = Fall { speed: 2.0, fade: 1.0, weight: 0.0, loud: 0.0 };
         let mut out = Vec::new();
         d.update(0.0, &hit(1, 0.5), 12.0);
@@ -797,8 +798,23 @@ mod tests {
     }
 
     #[test]
+    fn a_column_reads_on_from_the_text_s_end_to_its_start() {
+        // Ten characters: band 1 starts at PASSAGE's place in them, and a
+        // drop from row 6 reads seven, wrapping past the end.
+        let mut d = Drops::new(4, 10);
+        let fall = Fall { speed: 2.0, fade: 1.0, weight: 0.0, loud: 0.0 };
+        let mut out = Vec::new();
+        d.update(0.0, &hit(1, 0.5), 12.0);
+        d.update(1.0, &hit(1, 0.5), 12.0);
+        d.write(1.0, fall, &mut out);
+        let (first, second) = (out[SLOTS * STRIDE + SLOT_READS], out[SLOTS * STRIDE + STRIDE + SLOT_READS]);
+        assert_eq!(first, (PASSAGE % 10) as f32);
+        assert_eq!(second, ((PASSAGE + 7) % 10) as f32);
+    }
+
+    #[test]
     fn a_drop_tells_the_shader_its_speed_and_where_it_started() {
-        let mut d = Drops::new(4);
+        let mut d = Drops::new(4, 100_000);
         d.update(0.0, &hit(1, 0.5), 12.0);
         let mut out = Vec::new();
         d.write(0.5, Fall { speed: 2.0, fade: 1.0, weight: 0.0, loud: 0.0 }, &mut out);
@@ -808,7 +824,7 @@ mod tests {
 
     #[test]
     fn a_drop_is_gone_once_faded_or_below_the_band() {
-        let mut d = Drops::new(4);
+        let mut d = Drops::new(4, 100_000);
         d.update(0.0, &hit(0, 0.5), 12.0);
         assert_eq!(shown(&d, 10.0, 0.1, 1.0, 0), vec![], "faded out");
         assert_eq!(shown(&d, 4.0, 2.0, 100.0, 0), vec![], "fallen past the bottom");
@@ -819,14 +835,14 @@ mod tests {
 
     #[test]
     fn a_full_height_drop_starts_in_the_top_row() {
-        let mut d = Drops::new(4);
+        let mut d = Drops::new(4, 100_000);
         d.update(0.0, &hit(3, 1.0), 12.0);
         assert_eq!(shown(&d, 0.0, 2.0, 1.0, 3), vec![(11.0, 1.0)]);
     }
 
     #[test]
     fn a_busy_band_reuses_its_oldest_slot() {
-        let mut d = Drops::new(1);
+        let mut d = Drops::new(1, 100_000);
         for k in 0..=SLOTS {
             d.update(k as f32 * 0.01, &[0.1 + 0.1 * k as f32], 10.0);
         }
@@ -839,7 +855,7 @@ mod tests {
 
     #[test]
     fn with_no_hits_there_are_no_drops() {
-        let mut d = Drops::new(4);
+        let mut d = Drops::new(4, 100_000);
         d.update(0.0, &[0.0; 4], 12.0);
         let mut out = Vec::new();
         d.write(0.0, Fall { speed: 2.0, fade: 1.0, weight: 0.0, loud: 0.0 }, &mut out);
