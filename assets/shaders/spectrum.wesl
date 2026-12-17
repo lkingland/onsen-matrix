@@ -169,6 +169,96 @@ fn span(base: u32, lo: f32, hi: f32) -> f32 {
   return v;
 }
 
+// The drops: the characters the peaks leave as they land, falling and
+// fading. Each is drawn in the column whose span holds its band's
+// centre, at its own height, not on the rows, so they slide down through
+// the bars and over each other; light adds, so where they cross they
+// glow. They fade toward the bottom as the bars do.
+struct Dropped {
+  fall: vec3<f32>,
+  lit: f32,
+}
+
+fn drops(lo: f32, hi: f32, row: f32, up: f32, uv: vec2<f32>, px: vec2<f32>, top_row: f32) -> Dropped {
+  let n = arrayLength(&text);
+  var lit = 0.0;
+  let last = f32(params.bands - 1u);
+  let drops = params.drops_at;
+  var fall = vec3<f32>(0.0);
+  // The bands whose centres the column's span holds, the highest one in the
+  // last column.
+  for (var b = u32(ceil(lo * last)); b < params.bands && (f32(b) < hi * last || (hi >= 1.0 && b == params.bands - 1u)); b++) {
+    for (var k = 0u; k < params.slots; k++) {
+      let at = drops + (b * params.slots + k) * params.stride;
+      let opacity = frame[at + SLOT_OPACITY];
+      if (opacity <= 0.0) {
+        continue;
+      }
+      let y = frame[at + SLOT_Y];
+      // It reads the text as it falls: the character at its start where it
+      // started, and the next one in each row it reaches.
+      let start = frame[at + SLOT_START];
+      let reads = u32(frame[at + SLOT_READS]);
+      let gain = DROP * frame[at + SLOT_BRIGHT] * opacity;
+      // It lights the bar's cell it passes through, by how much it overlaps
+      // the cell, as light through a glyph.
+      lit += max(1.0 - abs(y - row), 0.0) * frame[at + SLOT_BRIGHT] * opacity;
+      let into = up - y;
+      if (into >= 0.0 && into < 1.0) {
+        let low = pow(BOTTOM, 1.0 - clamp(y / max(top_row, 1.0), 0.0, 1.0));
+        // And glows by its own light, as it did when the lift below took the
+        // drops too (the look approved), evenly across the character: the
+        // lift's average over a fall, SELF_LIGHT of its brightness.
+        let glow = min(SELF_LIGHT * frame[at + SLOT_BRIGHT] * opacity, 1.5);
+        let white = min(DROP_WHITE * opacity * opacity + frame[at + SLOT_WHITE] * opacity + LIGHT_WHITE * glow, 1.0);
+        fall += lone(text[(reads + u32(max(start - y, 0.0))) % n], vec2<f32>(uv.x, 1.0 - into), px, white) * gain * low * (1.0 + LIGHT * glow);
+      }
+      // Its trail, as a raindrop's: a character in each row it has passed
+      // (up to TRAIL of them, none above where it started), set where it
+      // was when the drop was there and fading in place from then.
+      let speed = frame[at + SLOT_SPEED];
+      let ago = row - y;
+      if (speed > 0.0 && row <= start && ago >= 1.0 && ago <= f32(TRAIL)) {
+        let since = ago / speed;
+        let low = pow(BOTTOM, 1.0 - clamp(row / max(top_row, 1.0), 0.0, 1.0));
+        let ghost = text[(reads + u32(start - row)) % n];
+        fall += lone(ghost, uv, px, 0.0) * gain * TRAIL_BRIGHT * exp(-since / TRAIL_FADE) * low;
+      }
+    }
+  }
+  return Dropped(fall, lit);
+}
+
+// The bars letting go, the music having stopped: each cell of them as
+// they stood lets go at a moment of its own, falls, speeding up, and
+// fades, so the band rains away. Cells only fall, so the ones that can
+// be here are this row's and those above it.
+fn let_go(column: i32, row: f32, up: f32, uv: vec2<f32>, px: vec2<f32>, lo: f32, hi: f32, top_row: f32) -> vec3<f32> {
+  var gone = vec3<f32>(0.0);
+  if (params.since >= 0.0) {
+    let level = span(params.let_go_at, lo, hi) * params.rows;
+    let head = min(floor(level), top_row);
+    for (var r = row; r <= head; r += 1.0) {
+      let wait = f32(hash(u32(column + 100000) * 31u + u32(r)) % 1000u) / 1000.0 * LET_GO_SCATTER;
+      let t = max(params.since - wait, 0.0);
+      let y = r - LET_GO_SPEED * t - 0.5 * LET_GO_G * t * t;
+      let into = up - y;
+      if (into < 0.0 || into >= 1.0) {
+        continue;
+      }
+      var b = body(r, head);
+      var w = 0.0;
+      if (r == head) {
+        b = HEAD * min(level - head, 1.0);
+        w = HEAD_WHITE;
+      }
+      let low = pow(BOTTOM, clamp((r - y) / max(top_row, 1.0), 0.0, 1.0));
+      gone += lone(character(column, r), vec2<f32>(uv.x, 1.0 - into), px, w) * b * exp(-t / LET_GO_FADE) * low;
+    }
+  }
+  return gone;
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   // Nothing playing, or nothing yet: nothing to draw, and nothing to pay.
@@ -236,63 +326,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     white = CAP_WHITE;
   }
 
-  let n = arrayLength(&text);
   var col = vec3<f32>(0.0);
-  var lit = 0.0;
   if (bright > 0.0) {
     col = tube(character(column, row), uv, px, globals.time);
     col = mix(col, vec3<f32>(max(max(col.r, col.g), col.b)), white) * bright;
   }
 
-  // The drops: the characters the peaks leave as they land, falling and
-  // fading. Each is drawn in the column whose span holds its band's
-  // centre, at its own height, not on the rows, so they slide down through
-  // the bars and over each other; light adds, so where they cross they
-  // glow. They fade toward the bottom as the bars do.
-  let last = f32(params.bands - 1u);
-  let drops = params.drops_at;
-  var fall = vec3<f32>(0.0);
-  // The bands whose centres the column's span holds, the highest one in the
-  // last column.
-  for (var b = u32(ceil(lo * last)); b < params.bands && (f32(b) < hi * last || (hi >= 1.0 && b == params.bands - 1u)); b++) {
-    for (var k = 0u; k < params.slots; k++) {
-      let at = drops + (b * params.slots + k) * params.stride;
-      let opacity = frame[at + SLOT_OPACITY];
-      if (opacity <= 0.0) {
-        continue;
-      }
-      let y = frame[at + SLOT_Y];
-      // It reads the text as it falls: the character at its start where it
-      // started, and the next one in each row it reaches.
-      let start = frame[at + SLOT_START];
-      let reads = u32(frame[at + SLOT_READS]);
-      let gain = DROP * frame[at + SLOT_BRIGHT] * opacity;
-      // It lights the bar's cell it passes through, by how much it overlaps
-      // the cell, as light through a glyph.
-      lit += max(1.0 - abs(y - row), 0.0) * frame[at + SLOT_BRIGHT] * opacity;
-      let into = up - y;
-      if (into >= 0.0 && into < 1.0) {
-        let low = pow(BOTTOM, 1.0 - clamp(y / max(top_row, 1.0), 0.0, 1.0));
-        // And glows by its own light, as it did when the lift below took the
-        // drops too (the look approved), evenly across the character: the
-        // lift's average over a fall, SELF_LIGHT of its brightness.
-        let glow = min(SELF_LIGHT * frame[at + SLOT_BRIGHT] * opacity, 1.5);
-        let white = min(DROP_WHITE * opacity * opacity + frame[at + SLOT_WHITE] * opacity + LIGHT_WHITE * glow, 1.0);
-        fall += lone(text[(reads + u32(max(start - y, 0.0))) % n], vec2<f32>(uv.x, 1.0 - into), px, white) * gain * low * (1.0 + LIGHT * glow);
-      }
-      // Its trail, as a raindrop's: a character in each row it has passed
-      // (up to TRAIL of them, none above where it started), set where it
-      // was when the drop was there and fading in place from then.
-      let speed = frame[at + SLOT_SPEED];
-      let ago = row - y;
-      if (speed > 0.0 && row <= start && ago >= 1.0 && ago <= f32(TRAIL)) {
-        let since = ago / speed;
-        let low = pow(BOTTOM, 1.0 - clamp(row / max(top_row, 1.0), 0.0, 1.0));
-        let ghost = text[(reads + u32(start - row)) % n];
-        fall += lone(ghost, uv, px, 0.0) * gain * TRAIL_BRIGHT * exp(-since / TRAIL_FADE) * low;
-      }
-    }
-  }
+  let dropped = drops(lo, hi, row, up, uv, px, top_row);
+  let fall = dropped.fall;
+  let lit = dropped.lit;
   // The bar's cell the drops pass through, lit by them: only the bar's
   // own light, not the drops'.
   if (lit > 0.0 && bright > 0.0) {
@@ -301,32 +343,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
   }
   col += fall;
 
-  // The bars letting go, the music having stopped: each cell of them as
-  // they stood lets go at a moment of its own, falls, speeding up, and
-  // fades, so the band rains away. Cells only fall, so the ones that can
-  // be here are this row's and those above it.
-  var gone = vec3<f32>(0.0);
-  if (params.since >= 0.0) {
-    let level = span(params.let_go_at, lo, hi) * params.rows;
-    let head = min(floor(level), top_row);
-    for (var r = row; r <= head; r += 1.0) {
-      let wait = f32(hash(u32(column + 100000) * 31u + u32(r)) % 1000u) / 1000.0 * LET_GO_SCATTER;
-      let t = max(params.since - wait, 0.0);
-      let y = r - LET_GO_SPEED * t - 0.5 * LET_GO_G * t * t;
-      let into = up - y;
-      if (into < 0.0 || into >= 1.0) {
-        continue;
-      }
-      var b = body(r, head);
-      var w = 0.0;
-      if (r == head) {
-        b = HEAD * min(level - head, 1.0);
-        w = HEAD_WHITE;
-      }
-      let low = pow(BOTTOM, clamp((r - y) / max(top_row, 1.0), 0.0, 1.0));
-      gone += lone(character(column, r), vec2<f32>(uv.x, 1.0 - into), px, w) * b * exp(-t / LET_GO_FADE) * low;
-    }
-  }
+  let gone = let_go(column, row, up, uv, px, lo, hi, top_row);
   if (all(col + gone <= vec3<f32>(0.0))) {
     discard;
   }
