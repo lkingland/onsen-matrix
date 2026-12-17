@@ -11,14 +11,23 @@ never a pass.
 band:  nine tenths of the light above bloom's haze (HAZE of 255) is
        inside the band, and nothing further than a band's height from it
        is brighter than 8 of 255. With --tone, the brightest column is
-       within a cell of where that frequency maps to. With --size, the lit
-       region is the band's height within a cell, and its width within
-       1 + EDGE cells (the ends fade over EDGE columns, so the lit width
-       reads short by up to that).
+       within a cell of where that frequency maps to. With --size, the band
+       is its height within half a cell, and its width within 1 + EDGE
+       cells (the ends fade over EDGE columns, so the lit width reads short
+       by up to that). --size wants a broadband sound, pink: a single tone
+       lights a few columns, so --size with --tone is refused, and a
+       picture lit that narrowly fails with a word saying why. The height
+       runs from the band's top edge, the first row with a pixel at LIT of
+       the band's brightest, down to its last lit row: bloom's glow above
+       the band is fainter than that and is not counted, and below the
+       band is the canvas's edge.
 black: no pixel brighter than 1 of 255.
 still: a run of snapshots of one tone, taken close together while the
        lattice slides: the lattice must be seen to slide at least a cell,
-       and the tone's column must stay within a cell of where it started.
+       and the tone's column must stay within half a cell of where it
+       started. The column is the centroid of the light within two cells of
+       the brightest column: the brightest pixel column alone steps among
+       the glyphs' strokes as the lattice slides, by most of a cell.
        The slide is measured, not assumed: the light across the band repeats
        every cell, with a dark gap between columns, so the phase of that
        repetition is the lattice's place within a cell, and the phase from
@@ -43,6 +52,7 @@ import sys
 F_LO, F_HI = 40.0, 16000.0  # the bands' range: analysis.rs F_LO, F_HI
 EDGE = 4.0                  # columns over which the band's ends fade: spectrum.wesl EDGE
 HAZE = 2                    # bloom's faint wash, wide and at most this bright
+LIT = 0.25                  # a row of the band has a pixel at least this much of the band's brightest
 
 results = []
 
@@ -87,6 +97,14 @@ def brightest(sums):
     return max(range(len(sums)), key=sums.__getitem__)
 
 
+def centroid(sums, cell):
+    """Where the light is, within two cells of the brightest column."""
+    b = brightest(sums)
+    near = range(max(int(b - 2 * cell), 0), min(int(b + 2 * cell) + 1, len(sums)))
+    weight = sum(sums[x] for x in near)
+    return sum(x * sums[x] for x in near) / weight if weight else float(b)
+
+
 def options(argv, known):
     """The paths, and the options with their defaults; unknown ones are a usage error."""
     opts = {"width": 0.32, "height": 0.139, "rows": 12.0, "tone": None, "size": False}
@@ -106,6 +124,8 @@ def options(argv, known):
             opts[name] = float(value)
         except (TypeError, ValueError):
             usage(f"{a} wants a number, not {value!r}")
+    if opts["size"] and opts["tone"]:
+        usage("--size wants a broadband sound (pink), not --tone: a single tone lights a few columns")
     return paths, opts
 
 
@@ -138,19 +158,24 @@ def check_band(path, o):
         got = brightest(sums)
         check(f"{o['tone']:g} Hz column", sums[got] > 0 and abs(got - want) <= cell, f"brightest at x {got}, {o['tone']:g} Hz maps to {want:.0f}, a cell is {cell:.1f}")
     if o["size"]:
-        # The lit region: columns and rows holding a twentieth of the
-        # brightest one's light.
+        # The width: the columns holding a twentieth of the brightest one's
+        # light.
         cols = columns(img, rect)
         top_col = max(cols)
         lit = [x for x, s in enumerate(cols) if top_col and s > 0.05 * top_col]
-        rows_sum = [sum(v for v in px[y][int(left):int(right)] if v > HAZE) for y in range(h)]
-        top_row = max(rows_sum)
-        lit_rows = [y for y, s in enumerate(rows_sum) if top_row and s > 0.05 * top_row]
         got_w = lit[-1] - lit[0] + 1 if lit else 0
-        got_h = lit_rows[-1] - lit_rows[0] + 1 if lit_rows else 0
         want_w, want_h = right - left, bottom - top
-        check("width", lit and abs(got_w - want_w) <= (1 + EDGE) * cell, f"lit {got_w} px, the band {want_w:.0f} (ends fade over {EDGE:g} columns of {cell:.1f})")
-        check("height", lit_rows and abs(got_h - want_h) <= cell, f"lit {got_h} px, the band {want_h:.0f}, a cell {cell:.1f}")
+        narrow = " (lit that narrowly, this looks like a single tone: --size wants pink)" if got_w < want_w / 4 else ""
+        check("width", lit and abs(got_w - want_w) <= (1 + EDGE) * cell, f"lit {got_w} px, the band {want_w:.0f} (ends fade over {EDGE:g} columns of {cell:.1f}){narrow}")
+        # The height: from the band's top edge, the first row with a pixel
+        # at LIT of the band's brightest (bloom's glow above it is fainter),
+        # to its last lit row.
+        most = [max(px[y][int(left):int(right)]) for y in range(h)]
+        peak = max(most)
+        edge = [y for y in range(h) if peak and most[y] >= LIT * peak]
+        lit_rows = [y for y in range(h) if most[y] > HAZE]
+        got_h = lit_rows[-1] - edge[0] + 1 if edge else 0
+        check("height", edge and abs(got_h - want_h) <= cell / 2, f"{got_h} px from its top edge, the band {want_h:.0f}, half a cell {cell / 2:.1f}")
 
 
 def check_still(paths, o):
@@ -170,7 +195,7 @@ def check_still(paths, o):
         c = sum(s * math.cos(a) for s, a in zip(sums, turn))
         si = sum(s * math.sin(a) for s, a in zip(sums, turn))
         phases.append((math.atan2(si, c) / (2 * math.pi)) % 1.0)
-        columns_at.append(brightest(sums))
+        columns_at.append(centroid(sums, cell))
     # Unwrap: each step taken the shortest way round the cell.
     here = furthest = 0.0
     for a, b in zip(phases, phases[1:]):
@@ -178,7 +203,7 @@ def check_still(paths, o):
         furthest = max(furthest, abs(here))
     check("the lattice slid", furthest >= 1.0, f"at most {furthest:.2f} cells from the first of {len(paths)} snapshots (a cell is needed to tell)")
     stray = max(abs(x - columns_at[0]) for x in columns_at)
-    check("the frequency axis holds", stray <= cell, f"the tone's column strayed at most {stray} px, a cell is {cell:.1f}")
+    check("the frequency axis holds", stray <= cell / 2, f"the tone's column (its light's centroid) strayed at most {stray:.1f} px, half a cell is {cell / 2:.1f}")
 
 
 def main():
