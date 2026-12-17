@@ -29,6 +29,8 @@ use crate::media::{MediaSet, NowPlaying};
 
 mod state;
 use state::{Breath, Drops, Fall, LetGo, Linger, SLOTS, STRIDE};
+#[cfg(test)]
+use state::LINGER;
 
 /// Frequency bands analysed. The lattice's columns sample the curve through
 /// them, so the two counts are independent.
@@ -201,10 +203,13 @@ fn spawn_band(mut commands: Commands, cfg: Res<Config>, canvas: Option<Res<Canva
 
 /// Once a frame: listen or not, read the bands, and send them and the look
 /// to the GPU.
-fn follow(time: Res<Time>, cfg: Res<Config>, playing: Res<NowPlaying>, mut listener: ResMut<Listener>, mut band: ResMut<Band>, mut buffers: ResMut<Assets<ShaderBuffer>>, mut materials: ResMut<Assets<SpectrumMaterial>>) {
+#[allow(clippy::too_many_arguments)]
+fn follow(time: Res<Time>, real: Res<Time<Real>>, cfg: Res<Config>, playing: Res<NowPlaying>, mut listener: ResMut<Listener>, mut band: ResMut<Band>, mut buffers: ResMut<Assets<ShaderBuffer>>, mut materials: ResMut<Assets<SpectrumMaterial>>) {
     let now = time.elapsed_secs();
     let listener = &mut *listener;
-    let wanted = listener.synthetic || listener.linger.wants(now, &playing);
+    // The linger is kept by the wall clock, the frame clock stretching on a
+    // dark output; what is drawn follows the frame clock.
+    let wanted = listener.synthetic || listener.linger.wants(real.elapsed_secs(), &playing);
     listener.analyzer.listen(wanted);
     listener.analyzer.read(now, &mut listener.frame);
     let frame = &listener.frame;
@@ -306,6 +311,7 @@ mod tests {
         world.insert_resource(materials);
         world.insert_resource(cfg);
         world.insert_resource(Time::<()>::default());
+        world.insert_resource(Time::<Real>::default());
         world
     }
 
@@ -315,6 +321,34 @@ mod tests {
         world.run_system_once(follow).expect("follow ran");
         let material = world.resource::<Band>().material.clone();
         world.resource::<Assets<SpectrumMaterial>>().get(&material).expect("the material").params
+    }
+
+    #[test]
+    fn the_linger_after_a_pause_is_five_seconds_by_the_wall_even_at_a_frame_a_second() {
+        // A dark output draws about a frame a second, and the frame clock
+        // takes at most a quarter of a second a frame: the linger must not
+        // stretch with it.
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin).insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+        let mut world = following(Config::default(), Synth::Silence);
+        // A synthetic sound listens whatever plays; this one follows the player.
+        let listener = Listener { synthetic: false, ..world.remove_resource::<Listener>().unwrap() };
+        let band = world.remove_resource::<Band>().unwrap();
+        app.insert_resource(listener).insert_resource(band);
+        app.insert_resource(world.remove_resource::<Assets<ShaderBuffer>>().unwrap()).insert_resource(world.remove_resource::<Assets<SpectrumMaterial>>().unwrap());
+        app.insert_resource(Config::default()).insert_resource(NowPlaying { watching: true, playing: true, panel: 0.0 });
+        app.add_systems(Update, follow);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(app.world().resource::<Listener>().analyzer.listening(), "listening while it plays");
+        app.world_mut().resource_mut::<NowPlaying>().playing = false;
+        let mut steps = 0;
+        while app.world().resource::<Listener>().analyzer.listening() && steps < 60 {
+            app.update();
+            steps += 1;
+        }
+        assert!((LINGER as i32 - steps).abs() <= 1, "the linger ended after {steps} one-second frames, want {LINGER}");
     }
 
     #[test]

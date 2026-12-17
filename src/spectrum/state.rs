@@ -6,7 +6,7 @@ use crate::media::NowPlaying;
 
 /// Seconds the capture stays on after the last Playing; the band has
 /// faded by then.
-const LINGER: f32 = 5.0;
+pub(super) const LINGER: f32 = 5.0;
 
 /// How the drops fall: `speed` rows a second, fading with the time
 /// constant `fade`, and `weight`, how much heavier the bass is than the

@@ -236,6 +236,11 @@ impl Analyzer {
         }
     }
 
+    /// Whether it was last asked to listen.
+    pub fn listening(&self) -> bool {
+        self.listening.load(Ordering::Relaxed)
+    }
+
     /// The bands as of `now`, seconds on the caller's clock, written into
     /// `frame`. Never waits on the sound. With capture off, the levels and
     /// peaks are 0 and the presence goes out.

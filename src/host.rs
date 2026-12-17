@@ -180,7 +180,10 @@ fn pace(cfg: Res<Config>, mut last: Local<Option<std::time::Instant>>) {
 /// runs whatever `run.then` names, by default the session lock and then
 /// the display-off command, so the outputs go dark at once; the idle
 /// timers the run held back would otherwise start again from zero here.
-fn end_on_lock_or_limit(args: Res<Args>, cfg: Res<Config>, time: Res<Time>, mut focus: MessageReader<WindowFocused>, mut focused: Local<std::collections::HashMap<Entity, bool>>, mut unfocused_since: Local<Option<f32>>, mut exit: MessageWriter<AppExit>) {
+/// Both are kept by the wall clock: a dark output draws about a frame a
+/// second, and the frame clock, which takes at most a quarter of a second
+/// a frame, would stretch the limit, and so the lock, fourfold.
+fn end_on_lock_or_limit(args: Res<Args>, cfg: Res<Config>, time: Res<Time<Real>>, mut focus: MessageReader<WindowFocused>, mut focused: Local<std::collections::HashMap<Entity, bool>>, mut unfocused_since: Local<Option<f32>>, mut exit: MessageWriter<AppExit>) {
     for f in focus.read() {
         focused.insert(f.window, f.focused);
     }
@@ -238,5 +241,51 @@ fn snapshot(args: Res<Args>, mut commands: Commands, mut last: Local<f32>, time:
     if let (false, Some(canvas)) = (target.is_empty(), canvas) {
         // The whole canvas: every display in one picture.
         commands.spawn(Screenshot::image(canvas.0.clone())).observe(save_to_disk(target));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_time_limit_is_kept_by_the_wall_even_at_a_frame_a_second() {
+        // A dark output draws about a frame a second, and the frame clock
+        // takes at most a quarter of a second a frame: a one-minute limit
+        // must still end the run, and run `then` once, at a minute.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("onsen-limit-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("then-ran");
+        let mut cfg = Config::default();
+        cfg.run.limit = 1.0;
+        // Never the default, which locks the session.
+        cfg.run.then = format!("echo ran >> '{}'", marker.display());
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin).insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+        app.add_message::<WindowFocused>().add_message::<AppExit>();
+        app.insert_resource(cfg).insert_resource(Args { app_id: "onsen-matrix-test".into(), hold: false, snap: None });
+        app.add_systems(Update, end_on_lock_or_limit);
+        let mut steps = 0i32;
+        let mut exits = 0;
+        while steps < 400 {
+            app.update();
+            steps += 1;
+            exits = app.world().resource::<Messages<AppExit>>().iter_current_update_messages().count();
+            if exits > 0 {
+                break;
+            }
+        }
+        assert_eq!(exits, 1, "the run ended once");
+        assert!((60 - steps).abs() <= 1, "the one-minute limit ended the run after {steps} one-second frames");
+        for _ in 0..50 {
+            if marker.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "ran\n", "then ran once");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
