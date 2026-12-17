@@ -186,6 +186,19 @@ impl Analysis {
         }
     }
 
+    /// Forgets the sound so far, for a new source of it (Hamr#1046): the ring
+    /// back to silence and the hop count to its start, so no window of the
+    /// new sound holds the old. The ceiling is kept: it is the auto-gain's
+    /// memory of how loud the music runs, not sound, and it falls by
+    /// [`CEIL_FALL`] on its own; clearing it would show quiet music at full
+    /// height after every pause. The FFTs' buffers are rewritten whole on
+    /// every analysis, so nothing in them carries.
+    pub fn reset(&mut self) {
+        self.ring.fill(0.0);
+        self.head = 0;
+        self.since = 0;
+    }
+
     /// Takes mono samples; every [`HOP`] of them, analyses the last
     /// [`LONG`] and calls `each` with the result.
     pub fn push(&mut self, mono: &[f32], mut each: impl FnMut(&Raw)) {

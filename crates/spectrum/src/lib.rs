@@ -153,6 +153,10 @@ struct Latest {
     /// The capture child, and how many have been started.
     child: Option<u32>,
     starts: u32,
+    /// Every frame published, with the child that made it: what a test
+    /// needs to see a child's very first frame (Hamr#1046).
+    #[cfg(test)]
+    history: Vec<(u32, Raw)>,
 }
 
 impl Latest {
@@ -316,6 +320,8 @@ fn work(settings: Settings, input: Input, rx: Receiver<Control>, latest: Arc<Mut
         Input::Command(spawn) => Feed::Capture(Capture::new(spawn)),
     };
     let mut on = false;
+    // The child whose sound the analysis holds: a new one starts it clean.
+    let mut heard_from = 0;
     let mut bytes = vec![0u8; 16 * 1024];
     let mut mono = Vec::with_capacity(4096);
     loop {
@@ -348,6 +354,11 @@ fn work(settings: Settings, input: Input, rx: Receiver<Control>, latest: Arc<Mut
         match &mut feed {
             Feed::Capture(capture) => {
                 capture.ensure();
+                if capture.starts != heard_from {
+                    // Every new child, a respawn after a crash included.
+                    analysis.reset();
+                    heard_from = capture.starts;
+                }
                 publish(capture, &latest);
                 capture.read(&mut bytes, &mut mono);
                 publish(capture, &latest);
@@ -378,6 +389,11 @@ fn work(settings: Settings, input: Input, rx: Receiver<Control>, latest: Arc<Mut
                 let mut l = lock(&latest);
                 l.raw.clone_from(raw);
                 l.generation += 1;
+                #[cfg(test)]
+                {
+                    let starts = l.starts;
+                    l.history.push((starts, raw.clone()));
+                }
             });
         }
     }

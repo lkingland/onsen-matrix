@@ -433,3 +433,154 @@ fn a_child_that_delivered_sound_is_started_again_soon() {
     );
     assert!(!out.is_empty(), "the frames came through");
 }
+
+// Hamr#1046: a new child starts its analysis clean. The ring held the last
+// child's final 170 ms (LONG samples), so the first frames of the next one
+// showed sound it never made.
+
+fn silence_bytes(seconds: f32) -> Vec<u8> {
+    encode(std::iter::repeat_n((0.0, 0.0), (RATE * seconds) as usize))
+}
+
+/// A stand-in whose first child plays `first` and whose every later child
+/// plays `later`, each file then lingering `linger` seconds before it exits.
+fn first_then(name: &str, first: &[u8], later: &[u8], linger: f32) -> (std::path::PathBuf, String) {
+    let dir = scratch(name);
+    let (a, b, mark) = (dir.join("a.raw"), dir.join("b.raw"), dir.join("first-done"));
+    std::fs::write(&a, first).unwrap();
+    std::fs::write(&b, later).unwrap();
+    let script = format!(
+        "if [ -e '{m}' ]; then cat '{b}'; else touch '{m}'; cat '{a}'; fi; sleep {linger}",
+        m = mark.display(),
+        a = a.display(),
+        b = b.display(),
+    );
+    (dir, script)
+}
+
+/// Every frame child `n` published, in order.
+fn frames_of(analyzer: &Analyzer, n: u32) -> Vec<crate::Raw> {
+    crate::lock(&analyzer.latest)
+        .history
+        .iter()
+        .filter(|(starts, _)| *starts == n)
+        .map(|(_, raw)| raw.clone())
+        .collect()
+}
+
+fn band_1000() -> usize {
+    let bands = Bands::new(Settings::default().bands);
+    bands
+        .edges
+        .iter()
+        .position(|&(lo, hi)| lo <= 1000.0 && 1000.0 < hi)
+        .unwrap()
+}
+
+#[test]
+fn a_respawned_child_starts_clean() {
+    // A plays a tone and exits; B, started after the backoff, plays silence.
+    let (dir, script) = first_then(
+        "respawn-clean",
+        &tone_bytes(1000.0, 0.5),
+        &silence_bytes(0.5),
+        0.0,
+    );
+    let analyzer = on_command(stand_in(&script, 50, 50));
+    analyzer.listen(true);
+    assert!(
+        within(5.0, || frames_of(&analyzer, 2).len() >= 5),
+        "the second child published"
+    );
+    assert!(
+        frames_of(&analyzer, 1).iter().any(|r| r.signal),
+        "the first child's tone was heard"
+    );
+    let first = &frames_of(&analyzer, 2)[0];
+    assert!(
+        !first.signal && first.levels.get(band_1000()).copied().unwrap_or(0.0) == 0.0,
+        "B's first frame carries A's tone: signal {}, level {:?}",
+        first.signal,
+        first.levels.get(band_1000())
+    );
+    drop(analyzer);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_resumed_listen_starts_clean() {
+    // A plays a tone and holds; listening stops and starts again, and the
+    // new child plays silence.
+    let (dir, script) = first_then(
+        "resume-clean",
+        &tone_bytes(1000.0, 0.5),
+        &silence_bytes(0.5),
+        5.0,
+    );
+    let analyzer = on_command(stand_in(&script, 50, 50));
+    analyzer.listen(true);
+    assert!(
+        within(5.0, || frames_of(&analyzer, 1)
+            .iter()
+            .filter(|r| r.signal)
+            .count()
+            >= 20),
+        "the tone was heard"
+    );
+    analyzer.listen(false);
+    analyzer.listen(true);
+    assert!(
+        within(5.0, || frames_of(&analyzer, 2).len() >= 5),
+        "the second child published"
+    );
+    let first = &frames_of(&analyzer, 2)[0];
+    assert!(
+        !first.signal && first.levels.get(band_1000()).copied().unwrap_or(0.0) == 0.0,
+        "the resumed child's first frame carries the old tone: signal {}",
+        first.signal
+    );
+    drop(analyzer);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_child_that_starts_on_a_tone_shows_it_within_a_window() {
+    // The clear costs no more than it must: a tone from a child's first
+    // sample is the loudest band before one LONG window has filled.
+    let (dir, script) = first_then(
+        "tone-from-start",
+        &silence_bytes(0.5),
+        &tone_bytes(1000.0, 0.5),
+        0.0,
+    );
+    let analyzer = on_command(stand_in(&script, 50, 50));
+    analyzer.listen(true);
+    let window = crate::analysis::LONG.div_ceil(crate::analysis::HOP);
+    assert!(
+        within(5.0, || frames_of(&analyzer, 2).len() > window),
+        "the second child published"
+    );
+    let shown = frames_of(&analyzer, 2).iter().take(window).position(|r| {
+        r.signal
+            && (0..r.levels.len()).max_by(|&a, &b| r.levels[a].total_cmp(&r.levels[b]))
+                == Some(band_1000())
+    });
+    assert!(
+        shown.is_some(),
+        "the tone was not the loudest band within {window} frames"
+    );
+    // And none of its sound was dropped to get there: a frame for every hop
+    // of the half second it played, counted once it is done.
+    assert!(
+        within(5.0, || analyzer.starts() >= 3),
+        "the second child finished"
+    );
+    let hops = (RATE * 0.5) as usize / crate::analysis::HOP;
+    let got = frames_of(&analyzer, 2).len();
+    assert!(
+        got + 1 >= hops,
+        "the second child's half second made {got} frames, want {hops}: sound was dropped"
+    );
+    drop(analyzer);
+    let _ = std::fs::remove_dir_all(&dir);
+}
