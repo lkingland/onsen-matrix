@@ -29,6 +29,10 @@ toml = "0.9"
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
+[dev-dependencies]
+# Tests build a player's status without a bus.
+nowplaying = { path = "crates/nowplaying", features = ["stand-in"] }
+
 # Dependencies compiled with optimisation even in dev builds: Bevy is slow otherwise.
 [profile.dev.package."*"]
 opt-level = 3

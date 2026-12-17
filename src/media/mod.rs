@@ -113,7 +113,44 @@ pub struct NowPlaying {
 
 /// The watcher on the bus. Absent when the panel is off, or there is no bus.
 #[derive(Resource)]
-struct Player(Watcher);
+struct Player(Box<dyn Remote>);
+
+/// What the systems ask of a player: its status, and the controls. The
+/// watcher on the bus is the one that ships; a test gives a player of its
+/// own, with no bus behind it.
+trait Remote: Send + Sync {
+    fn status(&self) -> Option<nowplaying::Status>;
+    fn generation(&self) -> u64;
+    fn play_pause(&self) -> Result<(), nowplaying::Error>;
+    fn next(&self) -> Result<(), nowplaying::Error>;
+    fn previous(&self) -> Result<(), nowplaying::Error>;
+    fn restart(&self) -> Result<(), nowplaying::Error>;
+    fn seek_to(&self, position: std::time::Duration) -> Result<(), nowplaying::Error>;
+}
+
+impl Remote for Watcher {
+    fn status(&self) -> Option<nowplaying::Status> {
+        Watcher::status(self)
+    }
+    fn generation(&self) -> u64 {
+        Watcher::generation(self)
+    }
+    fn play_pause(&self) -> Result<(), nowplaying::Error> {
+        Watcher::play_pause(self)
+    }
+    fn next(&self) -> Result<(), nowplaying::Error> {
+        Watcher::next(self)
+    }
+    fn previous(&self) -> Result<(), nowplaying::Error> {
+        Watcher::previous(self)
+    }
+    fn restart(&self) -> Result<(), nowplaying::Error> {
+        Watcher::restart(self)
+    }
+    fn seek_to(&self, position: std::time::Duration) -> Result<(), nowplaying::Error> {
+        Watcher::seek_to(self, position)
+    }
+}
 
 /// The panel's font: the atlas's, as a text asset. Absent if it did not load.
 #[derive(Resource)]
@@ -257,7 +294,7 @@ fn start(mut commands: Commands, cfg: Res<Config>, mut fonts: ResMut<Assets<Font
         return;
     }
     match Watcher::start() {
-        Ok(watcher) => commands.insert_resource(Player(watcher)),
+        Ok(watcher) => commands.insert_resource(Player(Box::new(watcher))),
         Err(e) => return warn!("media: nothing shown: {e}"),
     }
     commands.insert_resource(Marks { playing: images.add(images::mark(true)), paused: images.add(images::mark(false)) });
@@ -532,6 +569,47 @@ fn set(lines: &mut Query<(&Line, &mut Text)>, line: Line, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use nowplaying::{Playback, Status};
+
+    /// A player with no bus behind it, in one state.
+    struct Still(Playback);
+
+    impl Remote for Still {
+        fn status(&self) -> Option<Status> {
+            Some(Status::stand_in("org.mpris.MediaPlayer2.still", self.0))
+        }
+        fn generation(&self) -> u64 {
+            0
+        }
+        fn play_pause(&self) -> Result<(), nowplaying::Error> {
+            Ok(())
+        }
+        fn next(&self) -> Result<(), nowplaying::Error> {
+            Ok(())
+        }
+        fn previous(&self) -> Result<(), nowplaying::Error> {
+            Ok(())
+        }
+        fn restart(&self) -> Result<(), nowplaying::Error> {
+            Ok(())
+        }
+        fn seek_to(&self, _: std::time::Duration) -> Result<(), nowplaying::Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_paused_player_is_published_as_paused() {
+        for (playback, playing) in [(Playback::Paused, false), (Playback::Stopped, false), (Playback::Playing, true)] {
+            let mut world = World::new();
+            world.init_resource::<NowPlaying>();
+            world.insert_resource(Player(Box::new(Still(playback))));
+            world.run_system_once(publish).expect("publish ran");
+            let now = *world.resource::<NowPlaying>();
+            assert_eq!((now.watching, now.playing), (true, playing), "{playback:?}");
+        }
+    }
 
     #[test]
     fn a_scan_stays_within_the_track_and_short_of_its_end() {

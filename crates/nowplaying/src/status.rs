@@ -121,6 +121,16 @@ impl Status {
         }
     }
 
+    /// A player's status with no bus behind it, for a consumer's tests
+    /// (the `stand-in` feature): `playback`, and nothing else known.
+    #[cfg(feature = "stand-in")]
+    pub fn stand_in(bus_name: &str, playback: Playback) -> Self {
+        Self {
+            playback,
+            ..Self::new(bus_name.into())
+        }
+    }
+
     /// Whether the player is playing.
     pub fn playing(&self) -> bool {
         self.playback == Playback::Playing

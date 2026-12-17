@@ -564,6 +564,93 @@ fn quad() -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use std::time::Duration;
+
+    /// A world `follow` can run in: the band drawn, a listener on a
+    /// synthetic sound (never the speakers, so no capture child), and a
+    /// player said to be playing.
+    fn following(cfg: Config, synth: Synth) -> World {
+        let mut world = World::new();
+        let settings = Settings { bands: BANDS, tilt: cfg.spectrum.tilt, range: cfg.spectrum.range };
+        let analyzer = Analyzer::start(settings, Source::Synth(synth)).expect("a worker thread");
+        world.insert_resource(Listener { analyzer, frame: Frame::default(), linger: Linger::default(), synthetic: true });
+        world.insert_resource(NowPlaying { watching: true, playing: true, panel: 0.0 });
+        let mut buffers = Assets::<ShaderBuffer>::default();
+        let buffer = buffers.add(ShaderBuffer::new(vec![0.0f32; FRAME], RenderAssetUsages::RENDER_WORLD));
+        let mut materials = Assets::<SpectrumMaterial>::default();
+        let params = SpectrumParams { cell: 20.0, ..default() };
+        let material = materials.add(SpectrumMaterial { atlas: Handle::default(), frame: buffer.clone(), text: Handle::default(), params });
+        world.insert_resource(Band { material, buffer, data: Vec::new(), drops: Drops::new(BANDS, 100), written: Vec::new(), gone: Vec::new(), let_go: LetGo::default(), breath: Breath::default() });
+        world.insert_resource(buffers);
+        world.insert_resource(materials);
+        world.insert_resource(cfg);
+        world.insert_resource(Time::<()>::default());
+        world
+    }
+
+    /// `follow` once, at `now` seconds; the parameters it sent.
+    fn follow_at(world: &mut World, now: f32) -> SpectrumParams {
+        world.resource_mut::<Time>().advance_to(Duration::from_secs_f32(now));
+        world.run_system_once(follow).expect("follow ran");
+        let material = world.resource::<Band>().material.clone();
+        world.resource::<Assets<SpectrumMaterial>>().get(&material).expect("the material").params
+    }
+
+    #[test]
+    fn the_drift_reaches_the_shader() {
+        let mut cfg = Config::default();
+        (cfg.spectrum.drift, cfg.spectrum.drift_period) = (2.0, 120.0);
+        let mut world = following(cfg, Synth::Silence);
+        let p = follow_at(&mut world, 10.0);
+        let want = slide(10.0, 2.0, 120.0) * 20.0;
+        assert!(want.abs() > 1.0, "the check needs a slide to see: {want}");
+        assert!((p.offset - want).abs() < 1e-3, "offset {} sent, the drift is {want}", p.offset);
+    }
+
+    #[test]
+    fn the_brightness_follows_the_music() {
+        for (synth, sounds) in [(Synth::Silence, false), (Synth::Tone(1000.0), true)] {
+            let mut cfg = Config::default();
+            (cfg.spectrum.brightness, cfg.spectrum.breath) = (0.6, 0.0);
+            let mut world = following(cfg, synth);
+            let started = std::time::Instant::now();
+            let mut p = follow_at(&mut world, 0.0);
+            // The worker runs on the wall clock: follow the tone for up to
+            // two seconds, until its presence is well in; silence, long
+            // enough for any to show.
+            let mut presence = 0.0;
+            let enough = Duration::from_millis(if sounds { 2000 } else { 400 });
+            while started.elapsed() < enough {
+                std::thread::sleep(Duration::from_millis(10));
+                p = follow_at(&mut world, started.elapsed().as_secs_f32());
+                presence = world.resource::<Listener>().frame.presence;
+                if presence > 0.9 {
+                    break;
+                }
+            }
+            if sounds {
+                assert!(presence > 0.9, "the tone's presence came in: {presence}");
+            } else {
+                assert_eq!(presence, 0.0, "silence has no presence");
+            }
+            assert!((p.bright - 0.6 * presence).abs() < 1e-4, "{synth:?}: brightness {} at presence {presence}", p.bright);
+        }
+    }
+
+    #[test]
+    fn show_false_starts_no_listener() {
+        for show in [false, true] {
+            let mut world = World::new();
+            let mut cfg = Config::default();
+            cfg.spectrum.show = show;
+            world.insert_resource(cfg);
+            world.run_system_once(start).expect("start ran");
+            // A listener is a worker thread only: nothing has asked it to
+            // listen, so no capture child runs either way.
+            assert_eq!(world.contains_resource::<Listener>(), show, "show = {show}");
+        }
+    }
 
     /// The slot of band `b` holding a drop, if any, as (height, opacity).
     fn shown(drops: &Drops, now: f32, fall: f32, fade: f32, b: usize) -> Vec<(f32, f32)> {
