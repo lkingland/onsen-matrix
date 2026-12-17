@@ -154,7 +154,7 @@ struct Latest {
     child: Option<u32>,
     starts: u32,
     /// Every frame published, with the child that made it: what a test
-    /// needs to see a child's very first frame (Hamr#1046).
+    /// needs to see a child's very first frame.
     #[cfg(test)]
     history: Vec<(u32, Raw)>,
 }

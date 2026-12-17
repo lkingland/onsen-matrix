@@ -186,7 +186,7 @@ impl Analysis {
         }
     }
 
-    /// Forgets the sound so far, for a new source of it (Hamr#1046): the ring
+    /// Forgets the sound so far, for a new source of it: the ring
     /// back to silence and the hop count to its start, so no window of the
     /// new sound holds the old. The ceiling is kept: it is the auto-gain's
     /// memory of how loud the music runs, not sound, and it falls by

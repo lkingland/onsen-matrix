@@ -434,7 +434,7 @@ fn a_child_that_delivered_sound_is_started_again_soon() {
     assert!(!out.is_empty(), "the frames came through");
 }
 
-// Hamr#1046: a new child starts its analysis clean. The ring held the last
+// A new child starts its analysis clean. The ring held the last
 // child's final 170 ms (LONG samples), so the first frames of the next one
 // showed sound it never made.
 
@@ -580,6 +580,52 @@ fn a_child_that_starts_on_a_tone_shows_it_within_a_window() {
     assert!(
         got + 1 >= hops,
         "the second child's half second made {got} frames, want {hops}: sound was dropped"
+    );
+    drop(analyzer);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Bytes of a 1 kHz tone at `amplitude`, `seconds` long.
+fn tone_bytes_at(hz: f32, amplitude: f32, seconds: f32) -> Vec<u8> {
+    let n = (RATE * seconds) as usize;
+    encode((0..n).map(|i| {
+        let s = amplitude * (std::f32::consts::TAU * hz * i as f32 / RATE).sin();
+        (s, s)
+    }))
+}
+
+#[test]
+fn the_auto_gain_carries_across_a_new_child() {
+    // The reset keeps the ceiling on purpose: music resuming 20 dB
+    // quieter reads 20 dB below the top, as it would have with no pause,
+    // not at full height as if the analysis had never heard it louder.
+    let (dir, script) = first_then(
+        "ceiling-carries",
+        &tone_bytes_at(1000.0, 1.0, 0.5),
+        &tone_bytes_at(1000.0, 0.1, 0.5),
+        0.0,
+    );
+    let analyzer = on_command(stand_in(&script, 50, 50));
+    analyzer.listen(true);
+    let window = crate::analysis::LONG.div_ceil(crate::analysis::HOP);
+    assert!(
+        within(5.0, || frames_of(&analyzer, 2).len() > window + 5),
+        "the second child published"
+    );
+    let loud = frames_of(&analyzer, 1)
+        .iter()
+        .filter_map(|r| r.levels.get(band_1000()).copied())
+        .fold(0.0, f32::max);
+    assert!(loud > 0.9, "the loud tone stood near full height: {loud}");
+    let quiet: Vec<f32> = frames_of(&analyzer, 2)
+        .iter()
+        .skip(window)
+        .filter_map(|r| r.levels.get(band_1000()).copied())
+        .collect();
+    let top = quiet.iter().copied().fold(0.0, f32::max);
+    assert!(
+        top > 0.1 && top < 0.75,
+        "20 dB down after the boundary reads {top}, want well below full height and above nothing"
     );
     drop(analyzer);
     let _ = std::fs::remove_dir_all(&dir);
